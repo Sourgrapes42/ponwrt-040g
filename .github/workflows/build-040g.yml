@@ -123,7 +123,6 @@ jobs:
         working-directory: ponwrt
         run: |
           make prereq
-          make tools/tar/install tools/patch/install -j"$(nproc)"
           make target/linux/download -j"$(nproc)"
           make target/linux/prepare V=s
 
