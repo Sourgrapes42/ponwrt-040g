@@ -17,7 +17,7 @@ echo "=== Applying XG-040G-MD overlay to $PONWRT_DIR ==="
 
 # 1. Copy Airoha kernel patches (Group A stability + Group B PPE/bridge fixes)
 PATCH_DST="$PONWRT_DIR/target/linux/airoha/patches-6.18"
-echo "[1/4] Installing kernel patches into $PATCH_DST"
+echo "[1/5] Installing kernel patches into $PATCH_DST"
 for p in "$OVERLAY_DIR"/patches/airoha/*.patch; do
 	base="$(basename "$p")"
 	if [ -e "$PATCH_DST/$base" ]; then
@@ -29,7 +29,7 @@ done
 
 # 2. Enable CONFIG_NET_AIROHA_FLOW_STATS=y for AN7581
 KCFG="$PONWRT_DIR/target/linux/airoha/an7581/config-6.18"
-echo "[2/4] Enabling CONFIG_NET_AIROHA_FLOW_STATS=y in $KCFG"
+echo "[2/5] Enabling CONFIG_NET_AIROHA_FLOW_STATS=y in $KCFG"
 if grep -q '^# CONFIG_NET_AIROHA_FLOW_STATS is not set$' "$KCFG"; then
 	sed -i 's/^# CONFIG_NET_AIROHA_FLOW_STATS is not set$/CONFIG_NET_AIROHA_FLOW_STATS=y/' "$KCFG"
 elif ! grep -q '^CONFIG_NET_AIROHA_FLOW_STATS=y$' "$KCFG"; then
@@ -39,7 +39,7 @@ grep 'CONFIG_NET_AIROHA_FLOW_STATS' "$KCFG"
 
 # 3. Enable Nokia XG-040G-MD GSW PHY TX amplitude compensation in DTS (used by 994)
 DTSI="$PONWRT_DIR/target/linux/airoha/dts/an7581-nokia_xg-040g-md-common.dtsi"
-echo "[3/4] Enabling airoha,gphy-tx-amp-comp in $DTSI"
+echo "[3/5] Enabling airoha,gphy-tx-amp-comp in $DTSI"
 if ! grep -q 'airoha,gphy-tx-amp-comp;' "$DTSI"; then
 	python3 - "$DTSI" <<'PY'
 import sys
@@ -58,8 +58,15 @@ grep -n -C 2 'airoha,gphy-tx-amp-comp' "$DTSI"
 
 # 4. Point pon_drivers feed to ported MBI-reset/EN7572-lock branch
 FEEDS="$PONWRT_DIR/feeds.conf.default"
-echo "[4/4] Updating pon_drivers feed in $FEEDS -> ${PON_DRIVERS_REPO};${PON_DRIVERS_REF}"
+echo "[4/5] Updating pon_drivers feed in $FEEDS -> ${PON_DRIVERS_REPO};${PON_DRIVERS_REF}"
 sed -i "s|^src-git pon_drivers .*|src-git pon_drivers ${PON_DRIVERS_REPO};${PON_DRIVERS_REF}|" "$FEEDS"
 grep '^src-git pon_drivers ' "$FEEDS"
+
+# 5. Set default LAN subnet to 192.168.86.0/24 (gateway 192.168.86.1)
+CFG_GEN="$PONWRT_DIR/package/base-files/files/bin/config_generate"
+echo "[5/5] Setting default LAN IP to 192.168.86.1/24 in $CFG_GEN"
+sed -i 's|lan) ipad=${ipaddr:-"192\.168\.1\.1"} ;;|lan) ipad=${ipaddr:-"192.168.86.1"} ;;|' "$CFG_GEN"
+grep -q 'lan) ipad=${ipaddr:-"192\.168\.86\.1"} ;;' "$CFG_GEN"
+grep -n 'lan) ipad=' "$CFG_GEN"
 
 echo "=== Overlay applied successfully ==="
