@@ -18,6 +18,11 @@ on:
         required: false
         default: false
         type: boolean
+      use_toolchain_cache:
+        description: "Enable host tools, toolchain, and rust/host CI caches"
+        required: false
+        default: true
+        type: boolean
       create_release:
         description: "Publish artifacts to a GitHub Release"
         required: false
@@ -101,16 +106,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ponwrt/.ccache
-          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/patches/**', 'overlay/configs/**') }}
+          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ github.sha }}
           restore-keys: |
             ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-
             ponwrt-040g-ccache-
+
+      - name: Cache host tools and cross-toolchain
+        id: cache-toolchain
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ponwrt/staging_dir/host
+            ponwrt/staging_dir/toolchain-*
+          key: ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
 
       - name: Update and install feeds
         working-directory: ponwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: Compute rust/host cache key
+        id: feed-hashes
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
+        working-directory: ponwrt
+        run: |
+          RUST_HASH="$(find feeds/packages/lang/rust -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
+          echo "rust_hash=${RUST_HASH}" >> "$GITHUB_OUTPUT"
+          echo "rust_hash=${RUST_HASH}"
+
+      - name: Cache prebuilt rust/host toolchain
+        id: cache-rust-host
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ponwrt/staging_dir/target-*/host
+            ponwrt/staging_dir/hostpkg/stamp/.rust_installed
+            ponwrt/.rust-host-stamps
+          key: ponwrt-040g-rust-host-v1-${{ inputs.ponwrt_ref }}-${{ steps.feed-hashes.outputs.rust_hash }}
 
       - name: Configure single-target XG-040G-MD
         working-directory: ponwrt
@@ -126,6 +161,37 @@ jobs:
           make target/linux/download -j"$(nproc)"
           make target/linux/prepare V=s
 
+      - name: Restore cached toolchain and rust/host stamps
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
+        working-directory: ponwrt
+        run: |
+          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ]; then
+            echo "=== Toolchain cache HIT: refreshing host & toolchain stamps ==="
+            mkdir -p build_dir/host/stamp
+            find staging_dir/host -maxdepth 2 \( -name '.prepared' -o -path '*/stamp/*' \) -exec touch {} +
+            sleep 1
+            find staging_dir/toolchain-* -maxdepth 2 \( -name '.prepared' -o -name 'info.mk' -o -path '*/stamp/*' \) -exec touch {} +
+          else
+            echo "=== Toolchain cache MISS: will build and populate cache ==="
+          fi
+
+          if [ "${{ steps.cache-rust-host.outputs.cache-hit }}" = "true" ] && [ -f .rust-host-stamps/dir.txt ] && [ -f staging_dir/hostpkg/stamp/.rust_installed ]; then
+            RUST_BUILD_REL="$(cat .rust-host-stamps/dir.txt)"
+            echo "=== Rust/host cache HIT: restoring stamps into ${RUST_BUILD_REL} ==="
+            mkdir -p "${RUST_BUILD_REL}"
+            cp -a .rust-host-stamps/stamps/. "${RUST_BUILD_REL}/"
+            sleep 1
+            find "${RUST_BUILD_REL}" -maxdepth 1 -name '.prepared*' -exec touch {} +
+            sleep 1
+            [ -f "${RUST_BUILD_REL}/.configured" ] && touch "${RUST_BUILD_REL}/.configured"
+            sleep 1
+            [ -f "${RUST_BUILD_REL}/.built" ] && touch "${RUST_BUILD_REL}/.built"
+            sleep 1
+            touch staging_dir/hostpkg/stamp/.rust_installed
+          else
+            echo "=== Rust/host cache MISS: will build and populate cache ==="
+          fi
+
       - name: Download all package sources
         if: ${{ !inputs.patches_only }}
         working-directory: ponwrt
@@ -135,9 +201,27 @@ jobs:
 
       - name: Build firmware
         if: ${{ !inputs.patches_only }}
+        env:
+          CCACHE_MAXSIZE: "2G"
         working-directory: ponwrt
         run: |
           make -j"$(nproc)" || make -j1 V=s
+          if [ -x staging_dir/host/bin/ccache ]; then
+            CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s || true
+          fi
+
+      - name: Snapshot rust/host dot-stamps for cache
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache && steps.cache-rust-host.outputs.cache-hit != 'true' }}
+        working-directory: ponwrt
+        run: |
+          RUST_DIR="$(find build_dir/target-*/host -maxdepth 1 -type d -name 'rustc-*-src' | head -n 1 || true)"
+          if [ -n "$RUST_DIR" ] && [ -f staging_dir/hostpkg/stamp/.rust_installed ]; then
+            rm -rf .rust-host-stamps
+            mkdir -p .rust-host-stamps/stamps
+            printf '%s\n' "$RUST_DIR" > .rust-host-stamps/dir.txt
+            find "$RUST_DIR" -maxdepth 1 -type f -name '.*' -exec cp -a {} .rust-host-stamps/stamps/ \;
+            ls -la .rust-host-stamps/stamps/
+          fi
 
       - name: Collect artifacts and checksums
         if: ${{ !inputs.patches_only }}

@@ -30,6 +30,7 @@ Trigger **Actions → Build Nokia XG-040G-MD (PonWrt)** (`workflow_dispatch`):
 
 - Set `patches_only: true` for a fast (~2–3 min) kernel patch application gate (`make target/linux/prepare V=s`).
 - Set `patches_only: false` for a full single-target `nokia_xg-040g-md-ubi` firmware build producing `sysupgrade.itb`, `initramfs-recovery.itb`, and `sha256sums`.
+- **CI Build Acceleration** (`use_toolchain_cache: true`, enabled by default): caches `dl/`, `.ccache` (`2G`), compiled host tools & cross-toolchain (`staging_dir/host` + `staging_dir/toolchain-*`), and compiled `rust/host` (`staging_dir/target-*/host` + stamps, keyed on `feeds/packages/lang/rust`). Kernel & target packages are never cached as staging trees so patch/DTS edits always rebuild cleanly.
 
 ## Safety & Privacy
 
