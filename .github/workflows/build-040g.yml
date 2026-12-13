@@ -106,7 +106,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ponwrt/.ccache
-          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ github.sha }}
+          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/patches/**', 'overlay/configs/**') }}
           restore-keys: |
             ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-
             ponwrt-040g-ccache-
