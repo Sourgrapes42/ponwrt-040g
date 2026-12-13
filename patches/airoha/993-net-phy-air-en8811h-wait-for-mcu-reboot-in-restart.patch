@@ -1,0 +1,149 @@
+From: grislux55 <jebchou.hg@gmail.com>
+Subject: [PATCH] net: phy: air_en8811h: wait for MD32 reboot in restart and verify Mode 1
+
+Writing EN8811H_FW_CTRL_1_START (0x0f0018 = 0) does not clear
+EN8811H_PHY_FW_STATUS (0x1e:0x8009). When en8811h_restart_mcu() runs on
+re-open after GPIO reset deassertion or on an already running MCU,
+0x1e:0x8009 can still hold EN8811H_PHY_READY (0x2), causing
+en8811h_wait_mcu_ready() to return early while the restarted MD32 is
+still initializing and about to wipe Mode 1 (2500Base-X rate adaptation)
+and EN8811H_GPIO_OUTPUT writes.
+
+Hold EN8811H_FW_CTRL_1_START for 10 ms and sleep 300 ms inside
+en8811h_restart_mcu() only (leaving cold firmware load in
+en8811h_wait_mcu_ready() unpenalized). After programming Mode 1 in
+en8811h_config_init(), read back buckpbus 0x3b24 to verify Mode 1
+took effect (0xa2000000), retrying once with a warning if MD32 reset
+overwrote the command.
+
+Signed-off-by: grislux55 <jebchou.hg@gmail.com>
+---
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -13,6 +13,8 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
++#include <linux/delay.h>
++#include <linux/iopoll.h>
+ #include <linux/phy.h>
+ #include <linux/phy/phy-common-props.h>
+ #include <linux/firmware.h>
+@@ -129,6 +131,9 @@
+ #define EN8811H_FW_CTRL_2		0x800000
+ #define EN8811H_FW_CTRL_2_LOADING		BIT(11)
+ 
++#define EN8811H_MODE1_STATE_REG		0x3b24
++#define EN8811H_MODE1_STATE_READY	0xa2000000
++
+ /* Led definitions */
+ #define EN8811H_LED_COUNT	3
+ 
+@@ -533,14 +538,45 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	fsleep(10000);
++
+ 	ret = air_buckpbus_reg_write(phydev, EN8811H_FW_CTRL_1,
+ 				     EN8811H_FW_CTRL_1_FINISH);
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/* EN8811H_PHY_FW_STATUS keeps EN8811H_PHY_READY across an MD32
++	 * restart until the rebooting firmware reinitializes its state.
++	 * Match the 300 ms pre-poll delay in stock air_en8811h v1.2.4 so
++	 * en8811h_wait_mcu_ready() does not return on a stale ready value
++	 * before MD32 startup finishes resetting buckpbus registers.
++	 */
++	msleep(300);
++
+ 	return en8811h_wait_mcu_ready(phydev);
+ }
+ 
++static int en8811h_apply_mode1(struct phy_device *phydev)
++{
++	int ret;
++
++	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_1,
++			    AIR_PHY_MCU_CMD_1_MODE1);
++	if (ret < 0)
++		return ret;
++	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_2,
++			    AIR_PHY_MCU_CMD_2_MODE1);
++	if (ret < 0)
++		return ret;
++	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_3,
++			    AIR_PHY_MCU_CMD_3_MODE1);
++	if (ret < 0)
++		return ret;
++
++	return phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_4,
++			     AIR_PHY_MCU_CMD_4_MODE1);
++}
++
+ static int air_hw_led_on_set(struct phy_device *phydev, u8 index, bool on)
+ {
+ 	struct en8811h_priv *priv = phydev->priv;
+@@ -999,6 +1035,8 @@
+ static int en8811h_config_init(struct phy_device *phydev)
+ {
+ 	struct en8811h_priv *priv = phydev->priv;
++	u32 pbus_value = 0;
++	int poll_ret = 0;
+ 	int ret;
+ 
+ 	/* If restart happened in .probe(), no need to restart now */
+@@ -1014,23 +1052,38 @@
+ 	/* Select mode 1, the only mode supported.
+ 	 * Configures the SerDes for 2500Base-X with rate adaptation
+ 	 */
+-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_1,
+-			    AIR_PHY_MCU_CMD_1_MODE1);
+-	if (ret < 0)
+-		return ret;
+-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_2,
+-			    AIR_PHY_MCU_CMD_2_MODE1);
+-	if (ret < 0)
+-		return ret;
+-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_3,
+-			    AIR_PHY_MCU_CMD_3_MODE1);
+-	if (ret < 0)
+-		return ret;
+-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_4,
+-			    AIR_PHY_MCU_CMD_4_MODE1);
++	ret = en8811h_apply_mode1(phydev);
+ 	if (ret < 0)
+ 		return ret;
+ 
++	ret = read_poll_timeout(air_buckpbus_reg_read, poll_ret,
++				poll_ret < 0 ||
++				pbus_value == EN8811H_MODE1_STATE_READY,
++				5000, 50000, false, phydev,
++				EN8811H_MODE1_STATE_REG, &pbus_value);
++	if (poll_ret < 0)
++		return poll_ret;
++	if (ret < 0) {
++		phydev_warn(phydev,
++			    "Mode 1 readback 0x%08x != 0x%08x, retrying\n",
++			    pbus_value, EN8811H_MODE1_STATE_READY);
++		msleep(50);
++		ret = en8811h_apply_mode1(phydev);
++		if (ret < 0)
++			return ret;
++		ret = read_poll_timeout(air_buckpbus_reg_read, poll_ret,
++					poll_ret < 0 ||
++					pbus_value == EN8811H_MODE1_STATE_READY,
++					5000, 50000, false, phydev,
++					EN8811H_MODE1_STATE_REG, &pbus_value);
++		if (poll_ret < 0)
++			return poll_ret;
++		if (ret < 0)
++			phydev_warn(phydev,
++				    "Mode 1 readback still 0x%08x after retry\n",
++				    pbus_value);
++	}
++
+ 	ret = en8811h_config_serdes_polarity(phydev);
+ 	if (ret < 0)
+ 		return ret;

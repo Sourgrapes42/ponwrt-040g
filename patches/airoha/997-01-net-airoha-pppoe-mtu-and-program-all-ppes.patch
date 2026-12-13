@@ -1,0 +1,112 @@
+From: naoki66 <naoki66@qq.com>
+Subject: [PATCH] net: airoha: account for PPPoE header in MTU and program all PPEs
+
+Combines two complementary AN7581 PPE MTU fixes cleanly on top of 190 + 920-13:
+
+1. Account for PPPOE_SES_HLEN (8 bytes) on PON uplink GDM devices in both
+   REG_WAN_MTU0 and REG_PPE_MTU so full-size PPPoE frames over VLAN are not
+   dropped at PPE egress, while LAN ports remain VLAN_ETH_HLEN only.
+2. Program REG_PPE_MTU(i, index) across all PPE instances supported by the
+   SoC (PPE0 and PPE1 on AN7581) so WAN-to-GDM4 and LAN-to-PON flows never
+   hit a zero-initialized egress MTU register on the peer PPE.
+
+Co-authored-by: grislux55 <jebchou.hg@gmail.com>
+Signed-off-by: naoki66 <naoki66@qq.com>
+Signed-off-by: grislux55 <jebchou.hg@gmail.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -14,6 +14,7 @@
+ #include <net/pkt_cls.h>
+ #include <net/tcp.h>
+ #include <uapi/linux/ppp_defs.h>
++#include <linux/if_pppox.h>
+ 
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
+@@ -2165,12 +2166,22 @@ static void airoha_dev_set_xmit_frame_si
+ static void airoha_dev_set_xmit_frame_size(struct net_device *netdev)
+ {
+ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++	u32 len = netdev->mtu;
+ 
+ 	airoha_ppe_set_xmit_frame_size(dev);
+-	if (!airoha_is_lan_gdm_dev(dev))
++	/* A PPPoE session can only egress through an uplink GDM; its 8-byte
++	 * session header (PPPOE_SES_HLEN) sits between the Ethernet header and
++	 * the IP payload, on top of the operator VLAN tag covered by
++	 * VLAN_ETH_HLEN. LAN ports stay VLAN-only.
++	 */
++	if (!airoha_is_lan_gdm_dev(dev)) {
++		if (test_bit(AIROHA_DEV_F_PON, &dev->flags))
++			len += PPPOE_SES_HLEN;
++
+ 		airoha_fe_rmw(dev->eth, REG_WAN_MTU0, WAN_MTU0_MASK,
+ 			      FIELD_PREP(WAN_MTU0_MASK,
+-					 VLAN_ETH_HLEN + netdev->mtu));
++					 VLAN_ETH_HLEN + len));
++	}
+ }
+ 
+ static int airoha_dev_open(struct net_device *netdev)
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <linux/airoha-eth.h>
++#include <linux/if_pppox.h>
++#include <linux/if_vlan.h>
+ #include <linux/ip.h>
+ #include <linux/ipv6.h>
+ #include <linux/of_platform.h>
+@@ -105,14 +107,15 @@ void airoha_ppe_set_xmit_frame_size(stru
+ 	struct airoha_gdm_port *port = dev->port;
+ 	struct airoha_eth *eth = dev->eth;
+ 	struct airoha_qdma *qdma;
+-	int i, ppe_id, index;
++	int i, index;
+ 	u32 len = 0;
+ 
+ 	qdma = airoha_qdma_deref(dev);
+ 	for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
+ 		struct airoha_gdm_dev *d = port->devs[i];
+ 		struct net_device *netdev;
+ 		struct airoha_qdma *q;
++		u32 mtu;
+ 
+ 		if (!d)
+ 			continue;
+@@ -121,14 +124,25 @@ void airoha_ppe_set_xmit_frame_size(stru
+ 			continue;
+ 
+ 		netdev = netdev_from_priv(d);
+-		if (netif_running(netdev))
+-			len = max_t(u32, len, netdev->mtu);
++		if (!netif_running(netdev))
++			continue;
++
++		/* The register is compared against the on-wire L2 length, so
++		 * every encapsulation on this egress path has to be added to
++		 * the aggregated MTU. VLAN_ETH_HLEN applies to all ports; an
++		 * uplink GDM (PON) can additionally carry a PPPoE session whose
++		 * PPPOE_SES_HLEN sits between Ethernet and the IP payload.
++		 */
++		mtu = netdev->mtu + VLAN_ETH_HLEN;
++		if (test_bit(AIROHA_DEV_F_PON, &d->flags))
++			mtu += PPPOE_SES_HLEN;
++
++		len = max_t(u32, len, mtu);
+ 	}
+-	len += VLAN_ETH_HLEN;
+ 
+-	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
+ 	index = port->id == AIROHA_GDM4_IDX ? 7 : port->id;
+-	airoha_fe_rmw(eth, REG_PPE_MTU(ppe_id, index),
+-		      FP_EGRESS_MTU_MASK(index),
+-		      __field_prep(FP_EGRESS_MTU_MASK(index), len));
++	for (i = 0; i < eth->soc->num_ppe; i++)
++		airoha_fe_rmw(eth, REG_PPE_MTU(i, index),
++			      FP_EGRESS_MTU_MASK(index),
++			      __field_prep(FP_EGRESS_MTU_MASK(index), len));
+ }

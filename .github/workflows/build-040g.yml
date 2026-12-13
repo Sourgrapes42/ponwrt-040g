@@ -1,0 +1,178 @@
+name: Build Nokia XG-040G-MD (PonWrt)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ponwrt_ref:
+        description: "Upstream pbs05/ponwrt commit SHA or branch"
+        required: true
+        default: "f6977f2947eb355b106470354feae3d14868fbdd"
+        type: string
+      pon_drivers_ref:
+        description: "Sourgrapes42/openwrt-pon-drivers branch or commit"
+        required: true
+        default: "040g-mbi-fix"
+        type: string
+      patches_only:
+        description: "Only run fast kernel patch/prepare check (skip full build)"
+        required: false
+        default: false
+        type: boolean
+      create_release:
+        description: "Publish artifacts to a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Release tag (required only if create_release is true)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-040g-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build XG-040G-MD UBI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout overlay repo
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Checkout upstream pbs05/ponwrt
+        run: |
+          mkdir -p ponwrt
+          git -C ponwrt init
+          git -C ponwrt remote add origin https://github.com/pbs05/ponwrt.git
+          git -C ponwrt fetch --depth 1 origin "${{ inputs.ponwrt_ref }}"
+          git -C ponwrt checkout FETCH_HEAD
+          git -C ponwrt log -1 --oneline
+
+      - name: Apply XG-040G-MD overlay
+        run: |
+          chmod +x overlay/scripts/apply-overlay.sh
+          overlay/scripts/apply-overlay.sh ponwrt \
+            "https://github.com/Sourgrapes42/openwrt-pon-drivers.git" \
+            "${{ inputs.pon_drivers_ref }}"
+
+      - name: Cache downloads (dl)
+        uses: actions/cache@v4
+        with:
+          path: ponwrt/dl
+          key: ponwrt-040g-dl-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
+          restore-keys: |
+            ponwrt-040g-dl-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-dl-
+
+      - name: Cache ccache
+        if: ${{ !inputs.patches_only }}
+        uses: actions/cache@v4
+        with:
+          path: ponwrt/.ccache
+          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ github.sha }}
+          restore-keys: |
+            ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-ccache-
+
+      - name: Update and install feeds
+        working-directory: ponwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure single-target XG-040G-MD
+        working-directory: ponwrt
+        run: |
+          cp ../overlay/configs/xg040g-md-clean.config .config
+          make defconfig
+          grep -E 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi|CONFIG_PACKAGE_kmod-br-netfilter|CONFIG_PACKAGE_airoha-pond|CONFIG_PACKAGE_luci-app-pon|CONFIG_PACKAGE_conntrack|CONFIG_CCACHE' .config
+
+      - name: Fast gate — verify kernel patches apply cleanly
+        working-directory: ponwrt
+        run: |
+          make prereq
+          make tools/tar/install tools/patch/install -j"$(nproc)"
+          make target/linux/download -j"$(nproc)"
+          make target/linux/prepare V=s
+
+      - name: Download all package sources
+        if: ${{ !inputs.patches_only }}
+        working-directory: ponwrt
+        run: |
+          make download -j"$(nproc)"
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Build firmware
+        if: ${{ !inputs.patches_only }}
+        working-directory: ponwrt
+        run: |
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Collect artifacts and checksums
+        if: ${{ !inputs.patches_only }}
+        run: |
+          mkdir -p out
+          TARGET_DIR="ponwrt/bin/targets/airoha/an7581"
+          ls -lh "$TARGET_DIR"
+          cp -v "$TARGET_DIR"/*nokia_xg-040g-md-ubi*.itb out/
+          cp -v "$TARGET_DIR"/*.manifest out/ || true
+          cp -v "$TARGET_DIR"/config.buildinfo out/ || true
+          cp -v "$TARGET_DIR"/version.buildinfo out/ || true
+          (
+            cd out
+            sha256sum * > sha256sums
+            cat sha256sums
+          )
+
+      - name: Upload firmware artifacts
+        if: ${{ !inputs.patches_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-xg040g-md-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create GitHub Release (optional)
+        if: ${{ !inputs.patches_only && inputs.create_release && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.release_tag }}" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Nokia XG-040G-MD PonWrt ${{ inputs.release_tag }}" \
+            --notes "Built from pbs05/ponwrt @ \`${{ inputs.ponwrt_ref }}\` and Sourgrapes42/openwrt-pon-drivers @ \`${{ inputs.pon_drivers_ref }}\`." \
+            --prerelease

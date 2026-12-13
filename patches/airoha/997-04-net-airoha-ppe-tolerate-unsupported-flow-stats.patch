@@ -1,0 +1,66 @@
+From: liujixings <liujixings@outlook.com>
+Subject: [PATCH] net: airoha: ppe: keep offload setup when flow stats are unsupported
+
+Not every NPU firmware variant implements the PPE flow stats mailbox
+command. Treat a stats setup failure as non-fatal, skip the stats reset,
+NPU diversion, and stats readout while npu->stats is NULL, and let the
+rest of the PPE offload setup complete.
+
+Signed-off-by: liujixings <liujixings@outlook.com>
+Signed-off-by: naoki66 <naoki66@qq.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -800,6 +800,9 @@ static void airoha_ppe_foe_flow_stat_ent
+ 						 struct airoha_npu *npu,
+ 						 int index)
+ {
++	if (!npu->stats)
++		return;
++
+ 	memset_io(&npu->stats[index], 0, sizeof(*npu->stats));
+ 	memset(&ppe->foe_stats[index], 0, sizeof(*ppe->foe_stats));
+ }
+@@ -890,6 +893,13 @@ static void airoha_ppe_foe_flow_stats_up
+ 	if (airoha_is_7581(ppe->eth) && type == PPE_PKT_TYPE_BRIDGE)
+ 		return;
+ 
++	/* Flow accounting diverts every accelerated flow to CDM3 for the
++	 * NPU to consume; without a mapped stats window those frames are
++	 * neither accounted nor released, so keep the real egress here.
++	 */
++	if (!npu->stats)
++		return;
++
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries < 0)
+ 		return;
+@@ -1920,7 +1930,7 @@ void airoha_ppe_foe_entry_get_stats(stru
+ 	rcu_read_lock();
+ 
+ 	npu = rcu_dereference(eth->npu);
+-	if (npu) {
++	if (npu && npu->stats) {
+ 		u64 packets = ppe->foe_stats[index].packets;
+ 		u64 bytes = ppe->foe_stats[index].bytes;
+ 		struct airoha_foe_stats npu_stats;
+@@ -2045,12 +2055,16 @@ static int airoha_ppe_offload_setup(stru
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries > 0) {
+ 		err = npu->ops.ppe_init_stats(npu, ppe->foe_stats_dma,
+ 					      ppe_num_stats_entries);
+-		if (err)
+-			goto error_npu_put;
++		if (err) {
++			dev_warn(eth->dev,
++				 "PPE flow stats unavailable: %d\n", err);
++			err = 0;
++		}
+ 	}
+ 
+ 	airoha_ppe_hw_init(ppe);
+-	airoha_ppe_foe_flow_stats_reset(ppe, npu);
++	if (npu->stats)
++		airoha_ppe_foe_flow_stats_reset(ppe, npu);
+ 
+ 	rcu_assign_pointer(eth->npu, npu);

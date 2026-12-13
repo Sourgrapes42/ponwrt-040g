@@ -1,0 +1,81 @@
+From: grislux55 <jebchou.hg@gmail.com>
+Subject: [PATCH] net: airoha: export GDM2 MBI RX terminate helper for PON MAC resets
+
+When downstream FE/PSE backpressure overflows the XG-PON MAC RX MBI FIFO,
+stopping the MBI/MPI interfaces before MAC reset can time out with
+MBI_RX_STOP_DONE (bit 14) still clear because GDM2 holds an incomplete
+MBI RX transfer. Factory xpon_10g.ko gpon_err_reset() and fe_core.ko
+mbi_hang_unlock_by_terminate() pulse REG_GDM_CHN_RLS(2) bit 24
+(MBI_RX_TERMINATE) while checking bit 27 (MBI_RX_BUSY) so GDM2 releases
+the wedged MBI RX state machine.
+
+Export airoha_eth_pon_mbi_rx_terminate() from airoha_eth so airoha-xpon
+can terminate a stalled GDM2 MBI RX beat after asserting MAC SW_RST while
+keeping Frame Engine register ownership inside airoha_eth.
+
+Signed-off-by: grislux55 <jebchou.hg@gmail.com>
+---
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index d7e73b3..795fe16 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4881,6 +4881,33 @@ void airoha_eth_pon_unregister_controller(struct net_device *netdev,
+ }
+ EXPORT_SYMBOL_GPL(airoha_eth_pon_unregister_controller);
+ 
++int airoha_eth_pon_mbi_rx_terminate(struct net_device *netdev)
++{
++	struct airoha_gdm_dev *dev;
++	struct airoha_eth *eth;
++	u32 val;
++	int err;
++
++	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
++		return -EINVAL;
++	dev = netdev_priv(netdev);
++	if (!test_bit(AIROHA_DEV_F_PON, &dev->flags))
++		return -EOPNOTSUPP;
++
++	eth = dev->eth;
++	airoha_fe_set(eth, REG_GDM_CHN_RLS(AIROHA_GDM2_IDX),
++		      MBI_RX_TERMINATE_MASK);
++	err = read_poll_timeout_atomic(airoha_fe_rr, val,
++				       !(val & MBI_RX_BUSY_MASK), 10,
++				       USEC_PER_MSEC, false, eth,
++				       REG_GDM_CHN_RLS(AIROHA_GDM2_IDX));
++	airoha_fe_clear(eth, REG_GDM_CHN_RLS(AIROHA_GDM2_IDX),
++			MBI_RX_TERMINATE_MASK);
++
++	return err;
++}
++EXPORT_SYMBOL_GPL(airoha_eth_pon_mbi_rx_terminate);
++
+ static const struct ethtool_ops airoha_ethtool_ops = {
+ 	.get_drvinfo		= airoha_ethtool_get_drvinfo,
+ 	.get_eth_mac_stats      = airoha_ethtool_get_mac_stats,
+diff --git a/drivers/net/ethernet/airoha/airoha_regs.h b/drivers/net/ethernet/airoha/airoha_regs.h
+index eff3a59..e380e80 100644
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -167,7 +167,9 @@
+ #define LPBK_EN_MASK			BIT(0)
+ 
+ #define REG_GDM_CHN_RLS(_n)		(GDM_BASE(_n) + 0x20)
++#define MBI_RX_BUSY_MASK		BIT(27)
+ #define MBI_RX_AGE_SEL_MASK		GENMASK(26, 25)
++#define MBI_RX_TERMINATE_MASK		BIT(24)
+ #define MBI_TX_AGE_SEL_MASK		GENMASK(18, 17)
+ 
+ #define REG_GDM_TXCHN_EN(_n)		(GDM_BASE(_n) + 0x24)
+diff --git a/include/linux/airoha-eth.h b/include/linux/airoha-eth.h
+index 75ce6b5..1cd1506 100644
+--- a/include/linux/airoha-eth.h
++++ b/include/linux/airoha-eth.h
+@@ -101,5 +101,7 @@ int airoha_eth_pon_register_controller(
+ 	void *priv);
+ void airoha_eth_pon_unregister_controller(struct net_device *netdev,
+ 					  void *priv);
++/* Force-terminate a stalled FE GDM2 MBI RX transfer during PON MAC reset. */
++int airoha_eth_pon_mbi_rx_terminate(struct net_device *netdev);
+ 
+ #endif

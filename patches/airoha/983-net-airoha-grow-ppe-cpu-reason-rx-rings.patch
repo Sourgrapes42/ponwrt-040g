@@ -1,0 +1,24 @@
+From: grislux55 <jebchou.hg@gmail.com>
+Subject: [PATCH] net: airoha: raise PPE CPU-reason RX queues 1 and 6 to 256
+
+On top of upstream 182 (which grew default RX rings from 16 to 32 and
+ring 4 to 128), raise PPE CPU-reason RX queues 1 and 6 from 32 to 256
+descriptors to match factory qdma_wan.ko and reduce bursts backing up
+into PSE/GDM2.
+
+Signed-off-by: grislux55 <jebchou.hg@gmail.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -40,8 +40,10 @@
+ #define IRQ_QUEUE_LEN(_n)		((_n) ? 1024 : 2048)
+ #define TX_DSCP_NUM			1024
+ #define RX_DSCP_NUM(_n)			\
+-	((_n) ==  2 ? 128 :		\
++	((_n) ==  1 ? 256 :		\
++	 (_n) ==  2 ? 128 :		\
+ 	 (_n) ==  4 ? 128 :		\
++	 (_n) ==  6 ? 256 :		\
+ 	 (_n) == 11 ? 128 :		\
+ 	 (_n) == 15 ? 128 :		\
+ 	 (_n) ==  0 ? 1024 : 32)

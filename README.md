@@ -1,0 +1,36 @@
+# ponwrt-040g
+
+Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHub Actions builder for **Nokia XG-040G-MD (Airoha AN7581 UBI)**.
+
+## Design Highlights
+
+- **Base**: Pinned [pbs05/ponwrt](https://github.com/pbs05/ponwrt) (Linux `6.18.60`, native `675-01~14` + `firewall4` bridge flowtable, upstream `182` RX ring growth, `708` bridge FDB roaming flow teardown, `930` native L2B layout).
+- **Zero `br_netfilter`**: Pure netfilter bridge flowtable & Airoha PPE hardware offload stack.
+- **PON Drivers**: Uses [Sourgrapes42/openwrt-pon-drivers](https://github.com/Sourgrapes42/openwrt-pon-drivers) (`040g-mbi-fix` branch), porting the O5 RX MBI FIFO overrun MAC reset/debounce, GDM2 `MBI_RX_TERMINATE` unlock, EN7572 locking, and `jiffies` underflow fixes from `grislux55/nnrrwrt-drivers` onto `pbs05/openwrt-pon-drivers`.
+- **Kernel Overlay Patches** (`patches/airoha/`):
+  - **Group A (Stability & PHY)**:
+    - `983`: Raise PPE CPU-reason RX queues 1 and 6 to 256 descriptors (complementing upstream `182`).
+    - `985`: Bind all 32 initialized QDMA RX queues to IRQ banks (`0xffffffff` coverage).
+    - `988`: Initialize AN7581 16K SRAM HFWD dynamic congestion bounds.
+    - `993`: EN8811H MCU reboot wait and Mode 1 readback verification.
+    - `994`: AN7581 internal GSW PHY initialization & calibration (with `airoha,gphy-tx-amp-comp` enabled in XG-040G-MD DTS).
+    - `995`: Disable MAC EEE capabilities on AN7581 MT7530 GSW.
+    - `998-01`: Export `airoha_eth_pon_mbi_rx_terminate()` for PON MAC reset unlock.
+  - **Group B (PPE & Bridge Offload)**:
+    - `931`: Prevent routed L3 packets from falling into `l2_lookup`; preserve IPv6 PPPoE session ID on subflow commit.
+    - `951-01` / `951-02`: Preserve IPv4 TTL / IPv6 hop limit on native bridge flowtable fastpath & PPE.
+    - `997-01`: Account for `PPPOE_SES_HLEN` on PON uplink GDM MTU and program `REG_PPE_MTU` on all PPEs.
+    - `997-02`: Dynamic PPE UPDMEM SMAC slot allocation for IPv6 flows.
+    - `997-03`: Bridge L2 cache-miss fallback with ingress VLAN context and local-packet guard (RCU-safe `pon_select_flow`).
+    - `997-04`: Gracefully tolerate unsupported NPU flow-stats setup when `CONFIG_NET_AIROHA_FLOW_STATS=y` is enabled.
+
+## Usage
+
+Trigger **Actions → Build Nokia XG-040G-MD (PonWrt)** (`workflow_dispatch`):
+
+- Set `patches_only: true` for a fast (~2–3 min) kernel patch application gate (`make target/linux/prepare V=s`).
+- Set `patches_only: false` for a full single-target `nokia_xg-040g-md-ubi` firmware build producing `sysupgrade.itb`, `initramfs-recovery.itb`, and `sha256sums`.
+
+## Safety & Privacy
+
+This public repository contains **no device credentials, LOID/registration IDs, MAC addresses, or flash backups**.
