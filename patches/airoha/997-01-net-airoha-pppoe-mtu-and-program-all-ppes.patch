@@ -77,7 +77,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  
  		if (!d)
  			continue;
-@@ -121,14 +124,25 @@ void airoha_ppe_set_xmit_frame_size(stru
+@@ -121,14 +124,28 @@ void airoha_ppe_set_xmit_frame_size(stru
  			continue;
  
  		netdev = netdev_from_priv(d);
@@ -98,6 +98,9 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +
 +		len = max_t(u32, len, mtu);
  	}
++	/* Keep the upstream VLAN_ETH_HLEN floor when no upper device is running yet. */
++	len = max_t(u32, len, VLAN_ETH_HLEN);
++
 -	len += VLAN_ETH_HLEN;
  
 -	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);

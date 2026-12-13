@@ -14,6 +14,8 @@ ingress VLAN context to bridge cache-miss path) cleanly on top of 925,
 - Extracts ingress VLAN from VLAN netdev, skb hardware tag, inline 802.1Q
   header, or bridge port PVID into net_device_path_ctx for FDB resolution
   and copies the resolved egress VLAN stack into the fallback template.
+- Clears AIROHA_FOE_IB1_BIND_TTL on the cache-miss bridge template so it
+  matches the hop-limit preservation 951-02 applies on the TC replace path.
 
 Co-authored-by: Jihong Min <hurryman2212@gmail.com>
 Signed-off-by: Jihong Min <hurryman2212@gmail.com>
@@ -97,7 +99,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	*pon_tag = first_tag;
  	return 0;
  }
-@@ -1158,76 +1168,281 @@ void airoha_ppe_remove_egress_flows(stru
+@@ -1158,76 +1168,287 @@ void airoha_ppe_remove_egress_flows(stru
  }
  
  static int
@@ -214,6 +216,12 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +					   &egress_dev, &smac_slot);
 +	if (err)
 +		return false;
++
++	/* Bridging must not consume an IP hop. airoha_ppe_foe_entry_prepare()
++	 * sets BIND_TTL unconditionally and 951-02 only clears it on the TC
++	 * replace path, so preserve hop limits on cache-miss templates too.
++	 */
++	hwe->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
 +
 +	return true;
 +}

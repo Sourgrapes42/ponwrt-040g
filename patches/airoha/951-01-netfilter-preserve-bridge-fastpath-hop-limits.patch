@@ -20,7 +20,8 @@ and TC behavior unless the bridge flowtable explicitly marks the rule.
  
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -801,6 +801,8 @@
+@@ -800,7 +800,9 @@
+ int nf_flow_rule_bridge(struct net *net, struct flow_offload *flow,
  			enum flow_offload_tuple_dir dir,
  			struct nf_flow_rule *flow_rule)
  {

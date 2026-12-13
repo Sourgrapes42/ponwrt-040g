@@ -30,8 +30,8 @@ done
 # 2. Enable CONFIG_NET_AIROHA_FLOW_STATS=y for AN7581
 KCFG="$PONWRT_DIR/target/linux/airoha/an7581/config-6.18"
 echo "[2/5] Enabling CONFIG_NET_AIROHA_FLOW_STATS=y in $KCFG"
-if grep -q '^# CONFIG_NET_AIROHA_FLOW_STATS is not set$' "$KCFG"; then
-	sed -i 's/^# CONFIG_NET_AIROHA_FLOW_STATS is not set$/CONFIG_NET_AIROHA_FLOW_STATS=y/' "$KCFG"
+if grep -qE '^(# CONFIG_NET_AIROHA_FLOW_STATS is not set|CONFIG_NET_AIROHA_FLOW_STATS=m)$' "$KCFG"; then
+	sed -i -E 's/^(# CONFIG_NET_AIROHA_FLOW_STATS is not set|CONFIG_NET_AIROHA_FLOW_STATS=m)$/CONFIG_NET_AIROHA_FLOW_STATS=y/' "$KCFG"
 elif ! grep -q '^CONFIG_NET_AIROHA_FLOW_STATS=y$' "$KCFG"; then
 	echo 'CONFIG_NET_AIROHA_FLOW_STATS=y' >> "$KCFG"
 fi
