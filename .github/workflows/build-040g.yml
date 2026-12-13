@@ -92,6 +92,24 @@ jobs:
             "https://github.com/Sourgrapes42/openwrt-pon-drivers.git" \
             "${{ inputs.pon_drivers_ref }}"
 
+      - name: Fetch custom LuCI packages (vantage, socat, device-gateway, airoha-npu)
+        run: |
+          mkdir -p ponwrt/package/custom _custom_src
+          git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git _custom_src/vantage
+          cp -a _custom_src/vantage/luci-app-vantage ponwrt/package/custom/luci-app-vantage
+          git clone --depth 1 https://github.com/chenmozhijin/luci-app-socat.git _custom_src/socat
+          cp -a _custom_src/socat/luci-app-socat ponwrt/package/custom/luci-app-socat
+          if [ -d ponwrt/package/custom/luci-app-socat/po/zh-cn ]; then
+            rm -rf ponwrt/package/custom/luci-app-socat/po/zh_Hans
+            mv ponwrt/package/custom/luci-app-socat/po/zh-cn ponwrt/package/custom/luci-app-socat/po/zh_Hans
+          fi
+          git clone --depth 1 https://github.com/huladabang/luci-app-device-gateway.git ponwrt/package/custom/luci-app-device-gateway
+          git clone --depth 1 https://github.com/rchen14b/luci-app-airoha-npu.git _custom_src/airoha-npu
+          cp -a _custom_src/airoha-npu/luci-app-airoha-npu ponwrt/package/custom/luci-app-airoha-npu
+          chmod +x ponwrt/package/custom/luci-app-airoha-npu/root/usr/libexec/rpcd/* || true
+          rm -rf ponwrt/package/custom/luci-app-device-gateway/.git _custom_src
+          ls -la ponwrt/package/custom/
+
       - name: Cache downloads (dl)
         uses: actions/cache@v4
         with:
@@ -120,6 +138,8 @@ jobs:
             ponwrt/staging_dir/host
             ponwrt/staging_dir/toolchain-*
           key: ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
+          restore-keys: |
+            ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-
 
       - name: Update and install feeds
         working-directory: ponwrt
@@ -152,7 +172,7 @@ jobs:
         run: |
           cp ../overlay/configs/xg040g-md-clean.config .config
           make defconfig
-          grep -E 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi|CONFIG_PACKAGE_kmod-br-netfilter|CONFIG_PACKAGE_airoha-pond|CONFIG_PACKAGE_luci-app-pon|CONFIG_PACKAGE_conntrack|CONFIG_CCACHE' .config
+          grep -E 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi|CONFIG_LUCI_LANG_zh_Hans|CONFIG_PACKAGE_kmod-br-netfilter|CONFIG_PACKAGE_airoha-pond|CONFIG_PACKAGE_autocore|CONFIG_PACKAGE_kmod-crypto-hw-eip93|CONFIG_PACKAGE_mdio-tools|CONFIG_PACKAGE_i2csfp|CONFIG_PACKAGE_luci-app-(pon|iptv|vantage|airoha-npu|irqbalance|ttyd|natmap|ddns|watchcat|socat|cpufreq|device-gateway)|CONFIG_PACKAGE_luci-i18n-.*-zh-cn|CONFIG_PACKAGE_conntrack|CONFIG_CCACHE' .config
 
       - name: Fast gate — verify kernel patches apply cleanly
         working-directory: ponwrt
@@ -165,8 +185,8 @@ jobs:
         if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
         working-directory: ponwrt
         run: |
-          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ]; then
-            echo "=== Toolchain cache HIT: refreshing host & toolchain stamps ==="
+          if [ -f staging_dir/host/.prepared ] && ls staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+            echo "=== Toolchain cache RESTORED (exact=${{ steps.cache-toolchain.outputs.cache-hit }}): refreshing host & toolchain stamps ==="
             mkdir -p build_dir/host/stamp
             find staging_dir/host -maxdepth 2 \( -name '.prepared' -o -path '*/stamp/*' \) -exec touch {} +
             sleep 1
@@ -175,9 +195,9 @@ jobs:
             echo "=== Toolchain cache MISS: will build and populate cache ==="
           fi
 
-          if [ "${{ steps.cache-rust-host.outputs.cache-hit }}" = "true" ] && [ -f .rust-host-stamps/dir.txt ] && [ -f staging_dir/hostpkg/stamp/.rust_installed ]; then
+          if [ -f .rust-host-stamps/dir.txt ] && [ -f staging_dir/hostpkg/stamp/.rust_installed ]; then
             RUST_BUILD_REL="$(cat .rust-host-stamps/dir.txt)"
-            echo "=== Rust/host cache HIT: restoring stamps into ${RUST_BUILD_REL} ==="
+            echo "=== Rust/host cache RESTORED (exact=${{ steps.cache-rust-host.outputs.cache-hit }}): restoring stamps into ${RUST_BUILD_REL} ==="
             mkdir -p "${RUST_BUILD_REL}"
             cp -a .rust-host-stamps/stamps/. "${RUST_BUILD_REL}/"
             sleep 1
