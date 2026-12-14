@@ -187,6 +187,20 @@ jobs:
           make target/linux/download -j"$(nproc)"
           make target/linux/prepare V=s
 
+      - name: Verify patched QDMA RX data path (983/984/985)
+        if: ${{ inputs.patches_only }}
+        working-directory: ponwrt
+        run: |
+          K="build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/linux-6.18.60/drivers/net/ethernet/airoha"
+          echo "=== airoha_qdma_rx_process() head (expect: while (q->queued && done < budget) + WRITE_ONCE(desc->ctrl, 0)) ==="
+          awk '/^static int airoha_qdma_rx_process\(/{p=1} p{print NR": "$0} p&&/^}/{exit}' "$K/airoha_eth.c" | head -n 32
+          echo "=== guard assertions ==="
+          grep -n 'while (q->queued && done < budget)' "$K/airoha_eth.c"
+          grep -n 'WRITE_ONCE(desc->ctrl, 0);' "$K/airoha_eth.c"
+          grep -c 'while (done < budget)' "$K/airoha_eth.c" | grep -qx '0' && echo "OK: no unbounded RX loop remains" || { echo "FAIL: unbounded while (done < budget) still present"; exit 1; }
+          echo "=== RX_DSCP_NUM (expect 1/6 -> 256) ==="
+          grep -n -A6 'define RX_DSCP_NUM' "$K/airoha_eth.h"
+
       - name: Restore cached toolchain and rust/host stamps
         if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
         working-directory: ponwrt
