@@ -5,11 +5,18 @@ Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHu
 ## Design Highlights
 
 - **Base**: Pinned [pbs05/ponwrt](https://github.com/pbs05/ponwrt) (Linux `6.18.60`, native `675-01~14` + `firewall4` bridge flowtable, upstream `182` RX ring growth, `708` bridge FDB roaming flow teardown, `930` native L2B layout).
-- **Zero `br_netfilter`**: Pure netfilter bridge flowtable & Airoha PPE hardware offload stack.
+- **Bridged PPPoE hardware offload**: `kmod-br-netfilter` + `kmod-nf-conntrack-bridge` + mainline sysctl
+  `net.bridge.bridge-nf-filter-pppoe-tagged=1` (shipped as `/etc/sysctl.d/13-pppoe-offload.conf`).
+  Without the sysctl, PPPoE-session frames (`0x8864`) never reach `nf_conntrack_bridge`, no bridge flow is
+  created and forwarding stays on the CPU.
 - **PON Drivers**: Uses [Sourgrapes42/openwrt-pon-drivers](https://github.com/Sourgrapes42/openwrt-pon-drivers) (`040g-mbi-fix` branch), porting the O5 RX MBI FIFO overrun MAC reset/debounce, GDM2 `MBI_RX_TERMINATE` unlock, EN7572 locking, and `jiffies` underflow fixes from `grislux55/nnrrwrt-drivers` onto `pbs05/openwrt-pon-drivers`.
 - **Kernel Overlay Patches** (`patches/airoha/`):
   - **Group A (Stability & PHY)**:
     - `983`: Raise PPE CPU-reason RX queues 1 and 6 to 256 descriptors (complementing upstream `182`).
+    - `984`: Bound `airoha_qdma_rx_process()` by `q->queued` and clear `QDMA_DESC_DONE_MASK` on consumed
+      descriptors. Fixes the ring over-consumption that drives `REG_RX_CPU_IDX == REG_RX_DMA_IDX`, permanently
+      stalls a QDMA RX ring and asserts backpressure up to the PON MBI RX FIFO — the source of the XG-PON
+      `MAC error: int=0x00008000 fifo=0x00000180` downstream deadlock in O5. Data-path core of nnrrwrt `984`.
     - `985`: Bind all 32 initialized QDMA RX queues to IRQ banks (`0xffffffff` coverage).
     - `988`: Initialize AN7581 16K SRAM HFWD dynamic congestion bounds.
     - `993`: EN8811H MCU reboot wait and Mode 1 readback verification.

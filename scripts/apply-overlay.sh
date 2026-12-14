@@ -69,4 +69,17 @@ sed -i 's|lan) ipad=${ipaddr:-"192\.168\.1\.1"} ;;|lan) ipad=${ipaddr:-"192.168.
 grep -q 'lan) ipad=${ipaddr:-"192\.168\.86\.1"} ;;' "$CFG_GEN"
 grep -n 'lan) ipad=' "$CFG_GEN"
 
+# 6. Install default /etc/sysctl.d files from overlay/files/
+SYSCTL_SRC="$OVERLAY_DIR/files"
+SYSCTL_DST="$PONWRT_DIR/package/base-files/files/etc/sysctl.d"
+echo "[6/6] Installing sysctl.d defaults into $SYSCTL_DST"
+if [ -d "$SYSCTL_SRC" ]; then
+	mkdir -p "$SYSCTL_DST"
+	for f in "$SYSCTL_SRC"/*.conf; do
+		[ -e "$f" ] || continue
+		cp -v "$f" "$SYSCTL_DST/$(basename "$f")"
+	done
+	ls -la "$SYSCTL_DST"
+fi
+
 echo "=== Overlay applied successfully ==="
