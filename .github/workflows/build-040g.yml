@@ -104,8 +104,8 @@ jobs:
             mv ponwrt/package/custom/luci-app-socat/po/zh-cn ponwrt/package/custom/luci-app-socat/po/zh_Hans
           fi
           git clone --depth 1 https://github.com/huladabang/luci-app-device-gateway.git ponwrt/package/custom/luci-app-device-gateway
-          git clone --depth 1 https://github.com/rchen14b/luci-app-airoha-npu.git _custom_src/airoha-npu
-          cp -a _custom_src/airoha-npu/luci-app-airoha-npu ponwrt/package/custom/luci-app-airoha-npu
+          git clone --depth 1 https://github.com/rchen14b/luci-app-airoha-npu.git ponwrt/package/custom/luci-app-airoha-npu
+          rm -rf ponwrt/package/custom/luci-app-airoha-npu/.git ponwrt/package/custom/luci-app-airoha-npu/luci-app-airoha-npu
           chmod +x ponwrt/package/custom/luci-app-airoha-npu/root/usr/libexec/rpcd/* || true
           rm -rf ponwrt/package/custom/luci-app-device-gateway/.git _custom_src
           ls -la ponwrt/package/custom/
