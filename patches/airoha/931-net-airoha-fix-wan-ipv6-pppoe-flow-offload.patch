@@ -14,15 +14,22 @@ Signed-off-by: Ziwei Wu <wuziwei518@gmail.com>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -1038,8 +1038,9 @@ airoha_ppe_foe_commit_subflow_entry(stru
+@@ -1034,11 +1034,17 @@ airoha_ppe_foe_commit_subflow_entry(stru
+ 	if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
++		u32 pppoe_id = (e->data.ib1 & AIROHA_FOE_IB1_BIND_PPPOE) ?
++			       FIELD_PREP(AIROHA_FOE_MAC_PPPOE_ID,
++					  e->data.bridge.l2.pppoe_id) :
++			       (hwe.ipv6.l2.src_mac_hi &
++				AIROHA_FOE_MAC_PPPOE_ID);
++
+ 		memcpy(&hwe.ipv6.l2, &e->data.bridge.l2, sizeof(hwe.ipv6.l2));
+ 		hwe.ipv6.ib2 = e->data.bridge.ib2;
  		/* setting smac_id to 0xf instruct the hw to keep original
  		 * source mac address
  		 */
--		hwe.ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID,
+ 		hwe.ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID,
 -						    0xf);
-+		hwe.ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID,
-+						    0xf) |
-+					 (hwe.ipv6.l2.src_mac_hi & AIROHA_FOE_MAC_PPPOE_ID);
++						    0xf) | pppoe_id;
  	} else {
  		memcpy(&hwe.bridge.l2, &e->data.bridge.l2,
  		       sizeof(hwe.bridge.l2));

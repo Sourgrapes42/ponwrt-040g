@@ -1,0 +1,244 @@
+From: Sourgrapes42 <Sourgrapes42@users.noreply.github.com>
+Subject: [PATCH] netfilter: fix bridge PPPoE/VLAN flow offload (thoff, VLAN subif, VID mask)
+
+Fix three gaps in the 675-01~14 native bridge flowtable stack so bridged
+VLAN and PPPoE flows offload cleanly to both software fastpath and Airoha PPE
+without br_netfilter, supporting both VLAN-aware bridges (physical ports) and
+VLAN subinterface bridge ports (e.g. br-wan = { lan1, pon0.10 }):
+
+1. nft_flow_offload.c (fixes 675-09): pbs05/ponwrt does not carry the
+   nft_meta_bridge PPPoE/double-VLAN thoff parser, so nft_thoff(pkt) is
+   always 0 for 0x8864 PPPoE frames in NFPROTO_BRIDGE and every bridged
+   PPPoE TCP flow was skipped. Compute the real TCP header offset directly
+   in nft_flow_offload_eval() when thoff == 0 on NFPROTO_BRIDGE (skipping
+   optional inner 802.1Q/802.1AD, ETH_P_PPP_SES, and IPv4/IPv6 headers).
+2. nf_flow_table_path.c (fixes 675-11 + 708):
+   - Resolve VLAN subinterface bridge ports (e.g. pon0.10) to their real
+     physical lower device via nft_bridge_real_dev() when matching against
+     flowtable devices and info.indev.
+   - Propagate info.{bridge_path,bridge_vlan,port_vlans} onto bridge tuples
+     (enabling 708 FDB-roaming GC) and skip the source port's port_vlans on
+     the reverse path lookup so pon0.10's VLAN tag never leaks onto lan1.
+   - Mask VLAN TCI to the 12-bit VID (matching backport 706-04) so non-zero
+     802.1p PCP bits from the OLT never break flowtable or PON GEM matching.
+   - Parse optional inline 802.1Q/802.1AD followed by optional ETH_P_PPP_SES
+     sequentially via skb_header_pointer() with NF_FLOW_TABLE_ENCAP_MAX guard.
+
+Signed-off-by: Sourgrapes42 <Sourgrapes42@users.noreply.github.com>
+---
+--- a/net/netfilter/nft_flow_offload.c
++++ b/net/netfilter/nft_flow_offload.c
+@@ -7,10 +7,12 @@
+ #include <linux/workqueue.h>
+ #include <linux/spinlock.h>
+ #include <linux/if_vlan.h>
++#include <linux/if_pppox.h>
+ #include <linux/netfilter/nf_conntrack_common.h>
+ #include <linux/netfilter/nf_tables.h>
+ #include <net/dsfield.h>
+ #include <net/ip.h>
++#include <net/ipv6.h>
+ #include <net/flow.h>
+ #include <net/netfilter/nf_tables.h>
+ #include <net/netfilter/nf_tables_core.h>
+@@ -67,6 +69,72 @@ static void flow_offload_ct_tcp(struct n
+ 	spin_unlock_bh(&ct->lock);
+ }
+ 
++static int nft_flow_offload_bridge_thoff(const struct sk_buff *skb)
++{
++	__be16 proto = skb->protocol;
++	int off = 0;
++
++	if (proto == htons(ETH_P_8021Q) || proto == htons(ETH_P_8021AD)) {
++		struct vlan_hdr _vhdr, *vhdr;
++
++		vhdr = skb_header_pointer(skb, off, sizeof(_vhdr), &_vhdr);
++		if (!vhdr)
++			return 0;
++		proto = vhdr->h_vlan_encapsulated_proto;
++		off += VLAN_HLEN;
++	}
++
++	if (proto == htons(ETH_P_PPP_SES)) {
++		struct {
++			struct pppoe_hdr hdr;
++			__be16 proto;
++		} _ph, *ph;
++
++		ph = skb_header_pointer(skb, off, sizeof(_ph), &_ph);
++		if (!ph)
++			return 0;
++		switch (ph->proto) {
++		case htons(PPP_IP):
++			proto = htons(ETH_P_IP);
++			break;
++		case htons(PPP_IPV6):
++			proto = htons(ETH_P_IPV6);
++			break;
++		default:
++			return 0;
++		}
++		off += PPPOE_SES_HLEN;
++	}
++
++	switch (proto) {
++	case htons(ETH_P_IP): {
++		struct iphdr _iph, *iph;
++
++		iph = skb_header_pointer(skb, off, sizeof(_iph), &_iph);
++		if (!iph || iph->ihl < 5 || ip_is_fragment(iph))
++			return 0;
++		return off + iph->ihl * 4;
++	}
++	case htons(ETH_P_IPV6): {
++		struct ipv6hdr _ip6h, *ip6h;
++		__be16 frag_off;
++		u8 nexthdr;
++
++		ip6h = skb_header_pointer(skb, off, sizeof(_ip6h), &_ip6h);
++		if (!ip6h)
++			return 0;
++		nexthdr = ip6h->nexthdr;
++		off = ipv6_skip_exthdr(skb, off + sizeof(_ip6h),
++				       &nexthdr, &frag_off);
++		if (off < 0 || nexthdr != IPPROTO_TCP || frag_off)
++			return 0;
++		return off;
++	}
++	default:
++		return 0;
++	}
++}
++
+ /* The priority a rule set before "flow add". IPv4 forwarding gives every
+  * packet one derived from its TOS unless ip_forward_update_priority is off:
+  * that one is not the flow's but each packet's, so the fast path derives it
+@@ -112,6 +170,8 @@ static void nft_flow_offload_eval(const
+ 	switch (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.protonum) {
+ 	case IPPROTO_TCP:
+ 		thoff = nft_thoff(pkt);
++		if (thoff == 0 && nft_pf(pkt) == NFPROTO_BRIDGE)
++			thoff = nft_flow_offload_bridge_thoff(pkt->skb);
+ 		if (thoff == 0)
+ 			goto out;
+ 		tcph = skb_header_pointer(pkt->skb, thoff, sizeof(_tcph),
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -295,6 +295,15 @@ int nft_flow_route(const struct nft_pkti
+ }
+ EXPORT_SYMBOL_GPL(nft_flow_route);
+ 
++static const struct net_device *
++nft_bridge_real_dev(const struct net_device *dev)
++{
++	while (is_vlan_dev(dev))
++		dev = vlan_dev_real_dev(dev);
++
++	return dev;
++}
++
+ static int nft_dev_fill_bridge_path(struct flow_offload *flow,
+ 				    struct nft_flowtable *ft,
+ 				    enum ip_conntrack_dir dir,
+@@ -308,7 +316,8 @@ static int nft_dev_fill_bridge_path(stru
+ 	struct nft_forward_info info = {};
+ 	int i, j = 0;
+ 
+-	for (i = th[dir].tuple.encap_num - 1; i >= 0 ; i--) {
++	for (i = th[dir].tuple.encap_num - 1;
++	     i >= th[!dir].tuple.port_vlans; i--) {
+ 		if (info.num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
+ 			return -1;
+ 
+@@ -336,10 +345,11 @@ static int nft_dev_fill_bridge_path(stru
+ 
+ 	nft_dev_path_info(&stack, &info, dst_ha, &ft->data);
+ 
+-	if (!info.indev || info.indev != dst_dev)
++	if (!info.indev || info.indev != nft_bridge_real_dev(dst_dev))
+ 		return -1;
+ 
+ 	th[!dir].tuple.iifidx = info.indev->ifindex;
++	th[!dir].tuple.in_vlan_ingress = 0;
+ 	for (i = info.num_encaps - 1; i >= 0; i--) {
+ 		th[!dir].tuple.encap[j].id = info.encap[i].id;
+ 		th[!dir].tuple.encap[j].proto = info.encap[i].proto;
+@@ -354,6 +364,9 @@ static int nft_dev_fill_bridge_path(stru
+ 	ether_addr_copy(th[dir].tuple.out.h_dest, dst_ha);
+ 	th[dir].tuple.out.ifidx = info.outdev->ifindex;
+ 	th[dir].tuple.out.hw_ifidx = info.hw_outdev->ifindex;
++	th[dir].tuple.bridge_path = info.bridge_path;
++	th[dir].tuple.bridge_vlan = info.bridge_vlan;
++	th[dir].tuple.port_vlans = info.port_vlans;
+ 	th[dir].tuple.xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
+ 
+ 	return 0;
+@@ -367,41 +380,51 @@ int flow_offload_bridge_init(struct flow
+ 	const struct net_device *in_dev, *out_dev;
+ 	struct ethhdr *eth = eth_hdr(pkt->skb);
+ 	struct flow_offload_tuple *tuple;
+-	int err, i = 0;
++	__be16 proto = pkt->skb->protocol;
++	int err, i = 0, off = 0;
+ 
+ 	in_dev = nft_in(pkt);
+-	if (!in_dev || !nft_flowtable_find_dev(in_dev, ft))
++	if (!in_dev || !nft_flowtable_find_dev(nft_bridge_real_dev(in_dev), ft))
+ 		return -1;
+ 
+ 	out_dev = nft_out(pkt);
+-	if (!out_dev || !nft_flowtable_find_dev(out_dev, ft))
++	if (!out_dev || !nft_flowtable_find_dev(nft_bridge_real_dev(out_dev), ft))
+ 		return -1;
+ 
+ 	tuple =  &flow->tuplehash[!dir].tuple;
+ 
+ 	if (skb_vlan_tag_present(pkt->skb)) {
+-		tuple->encap[i].id = skb_vlan_tag_get(pkt->skb);
++		tuple->encap[i].id = skb_vlan_tag_get_id(pkt->skb);
+ 		tuple->encap[i].proto = pkt->skb->vlan_proto;
+ 		i++;
+ 	}
+ 
+-	switch (eth_hdr(pkt->skb)->h_proto) {
+-	case htons(ETH_P_8021Q): {
+-		struct vlan_hdr *vhdr = (struct vlan_hdr *)(skb_mac_header(pkt->skb)
+-					 + sizeof(struct ethhdr));
+-		tuple->encap[i].id = ntohs(vhdr->h_vlan_TCI);
+-		tuple->encap[i].proto = htons(ETH_P_8021Q);
++	if (proto == htons(ETH_P_8021Q) || proto == htons(ETH_P_8021AD)) {
++		struct vlan_hdr _vhdr, *vhdr;
++
++		if (i >= NF_FLOW_TABLE_ENCAP_MAX)
++			return -1;
++		vhdr = skb_header_pointer(pkt->skb, off, sizeof(_vhdr), &_vhdr);
++		if (!vhdr)
++			return -1;
++		tuple->encap[i].id = ntohs(vhdr->h_vlan_TCI) & VLAN_VID_MASK;
++		tuple->encap[i].proto = proto;
++		proto = vhdr->h_vlan_encapsulated_proto;
++		off += VLAN_HLEN;
+ 		i++;
+-		break;
+ 	}
+-	case htons(ETH_P_PPP_SES): {
+-		struct pppoe_hdr *phdr = (struct pppoe_hdr *)(skb_mac_header(pkt->skb)
+-					  + sizeof(struct ethhdr));
++
++	if (proto == htons(ETH_P_PPP_SES)) {
++		struct pppoe_hdr _phdr, *phdr;
++
++		if (i >= NF_FLOW_TABLE_ENCAP_MAX)
++			return -1;
++		phdr = skb_header_pointer(pkt->skb, off, sizeof(_phdr), &_phdr);
++		if (!phdr)
++			return -1;
+ 
+ 		tuple->encap[i].id = ntohs(phdr->sid);
+ 		tuple->encap[i].proto = htons(ETH_P_PPP_SES);
+ 		i++;
+-		break;
+ 	}
+-	}
+ 	tuple->encap_num = i;

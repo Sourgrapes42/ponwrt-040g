@@ -68,7 +68,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  }
  
  static void airoha_ppe_flow_mangle_eth(const struct flow_action_entry *act, void *eth)
-@@ -440,12 +444,152 @@ static int airoha_ppe_pon_select_flow(st
+@@ -440,12 +444,154 @@ static int airoha_ppe_pon_select_flow(st
  	return 0;
  }
  
@@ -78,8 +78,9 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +	u32 lo, hi, ctrl;
 +	int i, err;
 +
-+	lo = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
-+	hi = (addr[0] << 8) | addr[1];
++	lo = ((u32)addr[2] << 24) | ((u32)addr[3] << 16) |
++	     ((u32)addr[4] << 8) | addr[5];
++	hi = ((u32)addr[0] << 8) | addr[1];
 +
 +	for (i = 0; i < eth->soc->num_ppe; i++) {
 +		airoha_fe_wr(eth, REG_UPDMEM_DATA(i), lo);
@@ -195,6 +196,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +
 +	err = airoha_ppe_write_upd_mem(eth, free_slot, addr);
 +	if (err) {
++		ppe->smac_table[free_slot].valid = false;
 +		spin_unlock_bh(&ppe->smac_lock);
 +		dev_warn_ratelimited(eth->dev,
 +				     "PPE UPDMEM write timed out for slot %d: %d\n",
@@ -218,15 +220,18 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  					int l4proto, u8 dsfield,
 -					struct airoha_gdm_dev **egress_dev)
 +					struct airoha_gdm_dev **egress_dev,
-+					u8 *smac_slot)
++					bool is_bridge, u8 *smac_slot)
  {
  	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
  	u32 pon_tag = 0;
-@@ -584,6 +728,15 @@ static int airoha_ppe_foe_entry_prepare(
+@@ -584,6 +728,18 @@ static int airoha_ppe_foe_entry_prepare(
  		mac_info = (struct airoha_foe_mac_info *)l2;
  		mac_info->pppoe_id = data->pppoe.sid;
  	} else {
-+		if (smac_id != 0xf && is_valid_ether_addr(data->eth.h_source)) {
++		if (is_bridge) {
++			/* Bridge forwarding keeps the original source MAC. */
++			smac_id = 0xf;
++		} else if (smac_id != 0xf && is_valid_ether_addr(data->eth.h_source)) {
 +			int slot = airoha_ppe_get_smac_id(eth, smac_id,
 +							  data->eth.h_source,
 +							  smac_slot);
@@ -267,12 +272,13 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  	struct airoha_foe_entry hwe;
  	int err, i, offload_type;
  	u16 addr_type = 0;
-@@ -1496,7 +1655,7 @@ static int airoha_ppe_flow_offload_repla
+@@ -1496,7 +1655,8 @@ static int airoha_ppe_flow_offload_repla
  
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield,
 -					   &egress_dev);
-+					   &egress_dev, &smac_slot);
++					   &egress_dev, rule->is_bridge,
++					   &smac_slot);
  	if (err) {
  		if (err == -EOPNOTSUPP && egress_dev &&
  		    test_bit(AIROHA_DEV_F_PON, &egress_dev->flags))

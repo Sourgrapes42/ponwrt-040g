@@ -41,7 +41,7 @@ and TC behavior unless the bridge flowtable explicitly marks the rule.
 +		ip_decrease_ttl(iph);
  	skb_clear_tstamp(skb);
  
- 	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
+ 	/* As ip_forward() does for the packets the flow did not take. */
 @@ -716,7 +717,8 @@
  				    FIELD_PREP(INET_DSCP_MASK,
  					       tuplehash->tuple.dscp));
@@ -51,4 +51,4 @@ and TC behavior unless the bridge flowtable explicitly marks the rule.
 +		ip6h->hop_limit--;
  	skb_clear_tstamp(skb);
  
- 	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
+ 	if (flow->priority)
