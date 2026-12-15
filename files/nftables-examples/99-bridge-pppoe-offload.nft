@@ -1,0 +1,15 @@
+# Stage 2: Offload established bridged PPPoE flows in zone 10 into `flowtable fb`.
+#
+# Deploy to /usr/share/nftables.d/ruleset-post/99-bridge-pppoe-offload.nft
+# ONLY AFTER confirming `nft list flowtable bridge fw4 fb` exists (otherwise
+# referencing `@fb` aborts fw4 reload). Always run `fw4 check` before `fw4 reload`.
+#
+# With patch 951-03, nft_flow_offload_eval() computes TCP thoff directly for
+# bridged PPPoE / inner-VLAN frames, so no dummy `meta l4proto tcp` rule is needed.
+
+table bridge fw4 {
+	chain forward_pppoe_offload {
+		type filter hook forward priority filter + 1; policy accept;
+		ct zone 10 ct state established flow add @fb
+	}
+}

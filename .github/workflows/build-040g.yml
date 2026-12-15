@@ -35,7 +35,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-040g-${{ github.ref }}
@@ -46,8 +46,34 @@ jobs:
     name: Build XG-040G-MD UBI
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    outputs:
+      ponwrt_sha: ${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}
 
     steps:
+      - name: Validate workflow inputs
+        env:
+          PONWRT_REF: ${{ inputs.ponwrt_ref }}
+          PON_DRIVERS_REF: ${{ inputs.pon_drivers_ref }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          for v in "$PONWRT_REF" "$PON_DRIVERS_REF"; do
+            if [[ ! "$v" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+              echo "ERROR: invalid ref characters: $v" >&2
+              exit 1
+            fi
+          done
+          if [ "$CREATE_RELEASE" = "true" ]; then
+            if [ -z "$RELEASE_TAG" ]; then
+              echo "ERROR: release_tag is required when create_release is true" >&2
+              exit 1
+            fi
+            if [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+              echo "ERROR: invalid release_tag characters: $RELEASE_TAG" >&2
+              exit 1
+            fi
+          fi
+
       - name: Checkout overlay repo
         uses: actions/checkout@v4
         with:
@@ -77,20 +103,27 @@ jobs:
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
 
       - name: Checkout upstream pbs05/ponwrt
+        id: checkout-ponwrt
+        env:
+          PONWRT_REF: ${{ inputs.ponwrt_ref }}
         run: |
           mkdir -p ponwrt
           git -C ponwrt init
           git -C ponwrt remote add origin https://github.com/pbs05/ponwrt.git
-          git -C ponwrt fetch --depth 1 origin "${{ inputs.ponwrt_ref }}"
+          git -C ponwrt fetch --depth 1 origin "$PONWRT_REF"
           git -C ponwrt checkout FETCH_HEAD
+          PONWRT_SHA="$(git -C ponwrt rev-parse HEAD)"
+          echo "ponwrt_sha=${PONWRT_SHA}" >> "$GITHUB_OUTPUT"
           git -C ponwrt log -1 --oneline
 
       - name: Apply XG-040G-MD overlay
+        env:
+          PON_DRIVERS_REF: ${{ inputs.pon_drivers_ref }}
         run: |
           chmod +x overlay/scripts/apply-overlay.sh
           overlay/scripts/apply-overlay.sh ponwrt \
             "https://github.com/Sourgrapes42/openwrt-pon-drivers.git" \
-            "${{ inputs.pon_drivers_ref }}"
+            "$PON_DRIVERS_REF"
 
       - name: Fetch custom LuCI packages (vantage, socat, device-gateway, airoha-npu)
         run: |
@@ -114,9 +147,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ponwrt/dl
-          key: ponwrt-040g-dl-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
+          key: ponwrt-040g-dl-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
           restore-keys: |
-            ponwrt-040g-dl-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-dl-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-
             ponwrt-040g-dl-
 
       - name: Cache ccache
@@ -124,9 +157,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ponwrt/.ccache
-          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/patches/**', 'overlay/configs/**') }}
+          key: ponwrt-040g-ccache-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ hashFiles('overlay/patches/**', 'overlay/configs/**') }}
           restore-keys: |
-            ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-ccache-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-
             ponwrt-040g-ccache-
 
       - name: Cache host tools and cross-toolchain
@@ -137,9 +170,7 @@ jobs:
           path: |
             ponwrt/staging_dir/host
             ponwrt/staging_dir/toolchain-*
-          key: ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
-          restore-keys: |
-            ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-
+          key: ponwrt-040g-toolchain-v2-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
 
       - name: Update and install feeds
         working-directory: ponwrt
@@ -152,33 +183,66 @@ jobs:
         if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
         working-directory: ponwrt
         run: |
-          RUST_HASH="$(find feeds/packages/lang/rust -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
+          if [ -d feeds/packages/lang/rust ]; then
+            RUST_HASH="$(find feeds/packages/lang/rust -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
+          else
+            RUST_HASH="none"
+          fi
           echo "rust_hash=${RUST_HASH}" >> "$GITHUB_OUTPUT"
           echo "rust_hash=${RUST_HASH}"
 
       - name: Cache prebuilt rust/host toolchain
         id: cache-rust-host
-        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache && steps.feed-hashes.outputs.rust_hash != 'none' }}
         uses: actions/cache@v4
         with:
           path: |
             ponwrt/staging_dir/target-*/host
             ponwrt/staging_dir/hostpkg/stamp/.rust_installed
             ponwrt/.rust-host-stamps
-          key: ponwrt-040g-rust-host-v1-${{ inputs.ponwrt_ref }}-${{ steps.feed-hashes.outputs.rust_hash }}
+          key: ponwrt-040g-rust-host-v1-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ steps.feed-hashes.outputs.rust_hash }}
 
       - name: Configure single-target XG-040G-MD
         working-directory: ponwrt
         run: |
           cp ../overlay/configs/xg040g-md-clean.config .config
           make defconfig
-          grep -E 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi|CONFIG_LUCI_LANG_zh_Hans|CONFIG_PACKAGE_kmod-br-netfilter|CONFIG_PACKAGE_airoha-pond|CONFIG_PACKAGE_autocore|CONFIG_PACKAGE_kmod-crypto-hw-eip93|CONFIG_PACKAGE_mdio-tools|CONFIG_PACKAGE_i2csfp|CONFIG_PACKAGE_luci-app-(pon|iptv|vantage|airoha-npu|irqbalance|ttyd|natmap|ddns|watchcat|socat|cpufreq|device-gateway)|CONFIG_PACKAGE_luci-i18n-.*-zh-cn|CONFIG_PACKAGE_conntrack|CONFIG_CCACHE' .config
-          echo "--- conntrack bridge offload selection ---"
-          grep -E 'CONFIG_PACKAGE_(kmod-br-netfilter|kmod-nf-conntrack-bridge|kmod-nft-offload|kmod-nf-flow)=y|CONFIG_KERNEL_(BRIDGE_NETFILTER|NF_CONNTRACK_BRIDGE)=' .config
-          test -f package/base-files/files/etc/sysctl.d/13-pppoe-offload.conf
+          REQUIRED_SYMS=(
+            CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi
+            CONFIG_KERNEL_DEBUG_FS
+            CONFIG_KERNEL_DEVMEM
+            CONFIG_BUSYBOX_CONFIG_DEVMEM
+            CONFIG_LUCI_LANG_zh_Hans
+            CONFIG_PACKAGE_airoha-pond
+            CONFIG_PACKAGE_autocore
+            CONFIG_PACKAGE_kmod-crypto-hw-eip93
+            CONFIG_PACKAGE_mdio-tools
+            CONFIG_PACKAGE_i2csfp
+            CONFIG_PACKAGE_kmod-nf-conntrack-bridge
+            CONFIG_PACKAGE_kmod-nft-bridge
+            CONFIG_PACKAGE_kmod-nft-offload
+            CONFIG_PACKAGE_kmod-nf-flow
+            CONFIG_PACKAGE_conntrack
+            CONFIG_PACKAGE_luci-app-pon
+            CONFIG_PACKAGE_luci-app-airoha-npu
+            CONFIG_PACKAGE_luci-app-vantage
+          )
+          for sym in "${REQUIRED_SYMS[@]}"; do
+            if ! grep -qx "${sym}=y" .config; then
+              echo "FAIL: missing ${sym}=y in .config" >&2
+              exit 1
+            fi
+          done
+          if grep -qx 'CONFIG_PACKAGE_kmod-br-netfilter=y' .config; then
+            echo "FAIL: kmod-br-netfilter must NOT be enabled" >&2
+            exit 1
+          fi
+          echo "OK: all required .config symbols verified (zero br_netfilter)"
+          test -f package/base-files/files/etc/ponwrt-040g/nftables-examples/98-bridge-pppoe-zones.nft
+          test -f package/base-files/files/etc/ponwrt-040g/nftables-examples/99-bridge-pppoe-offload.nft
+          test -f target/linux/airoha/patches-6.18/951-03-netfilter-fix-bridge-pppoe-vlan-flow-offload.patch
           test -f target/linux/airoha/patches-6.18/984-net-airoha-prevent-qdma-rx-ring-overconsumption-and-stall.patch
-          echo "--- kernel patch queue 98x ---"
-          ls -la target/linux/airoha/patches-6.18/98[0-9]-*.patch
+          ls -la target/linux/airoha/patches-6.18/951-*.patch target/linux/airoha/patches-6.18/98[0-9]-*.patch
 
       - name: Fast gate — verify kernel patches apply cleanly
         working-directory: ponwrt
@@ -187,26 +251,47 @@ jobs:
           make target/linux/download -j"$(nproc)"
           make target/linux/prepare V=s
 
-      - name: Verify patched QDMA RX data path (983/984/985)
-        if: ${{ inputs.patches_only }}
+      - name: Verify patched QDMA RX & bridge PPPoE offload paths (951-03/983/984/985)
         working-directory: ponwrt
         run: |
-          K="build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/linux-6.18.60/drivers/net/ethernet/airoha"
-          echo "=== airoha_qdma_rx_process() head (expect: while (q->queued && done < budget) + WRITE_ONCE(desc->ctrl, 0)) ==="
-          awk '/^static int airoha_qdma_rx_process\(/{p=1} p{print NR": "$0} p&&/^}/{exit}' "$K/airoha_eth.c" | head -n 32
-          echo "=== guard assertions ==="
-          grep -n 'while (q->queued && done < budget)' "$K/airoha_eth.c"
-          grep -n 'WRITE_ONCE(desc->ctrl, 0);' "$K/airoha_eth.c"
-          grep -c 'while (done < budget)' "$K/airoha_eth.c" | grep -qx '0' && echo "OK: no unbounded RX loop remains" || { echo "FAIL: unbounded while (done < budget) still present"; exit 1; }
+          KDIRS=(build_dir/target-*/linux-airoha_an7581/linux-6.18*)
+          if [ "${#KDIRS[@]}" -ne 1 ] || [ ! -d "${KDIRS[0]}" ]; then
+            echo "FAIL: expected single linux-6.18* dir, got: ${KDIRS[*]}" >&2
+            exit 1
+          fi
+          K="${KDIRS[0]}"
+          ETH="$K/drivers/net/ethernet/airoha"
+          NF="$K/net/netfilter"
+
+          echo "=== airoha_qdma_rx_process() head ==="
+          awk '/^static int airoha_qdma_rx_process\(/{p=1} p{print NR": "$0} p&&/^}/{exit}' "$ETH/airoha_eth.c" | head -n 36
+          grep -n 'while (q->queued && done < budget)' "$ETH/airoha_eth.c"
+          grep -n 'dma_rmb();' "$ETH/airoha_eth.c"
+          if grep -Fq 'while (done < budget)' "$ETH/airoha_eth.c"; then
+            echo "FAIL: unbounded while (done < budget) still present" >&2
+            exit 1
+          fi
+          if grep -Fq 'WRITE_ONCE(desc->ctrl, 0)' "$ETH/airoha_eth.c"; then
+            echo "FAIL: WRITE_ONCE(desc->ctrl, 0) must not be present" >&2
+            exit 1
+          fi
+          echo "OK: QDMA RX loop bounded safely with dma_rmb()"
+
           echo "=== RX_DSCP_NUM (expect 1/6 -> 256) ==="
-          grep -n -A6 'define RX_DSCP_NUM' "$K/airoha_eth.h"
+          grep -n -A6 'define RX_DSCP_NUM' "$ETH/airoha_eth.h"
+
+          echo "=== Bridge PPPoE/VLAN offload (951-03) ==="
+          grep -n 'nft_flow_offload_bridge_thoff' "$NF/nft_flow_offload.c"
+          grep -n 'nft_bridge_real_dev' "$NF/nf_flow_table_path.c"
+          grep -n 'skb_vlan_tag_get_id' "$NF/nf_flow_table_path.c"
+          echo "OK: bridge PPPoE/VLAN offload assertions passed"
 
       - name: Restore cached toolchain and rust/host stamps
         if: ${{ !inputs.patches_only && inputs.use_toolchain_cache }}
         working-directory: ponwrt
         run: |
-          if [ -f staging_dir/host/.prepared ] && ls staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
-            echo "=== Toolchain cache RESTORED (exact=${{ steps.cache-toolchain.outputs.cache-hit }}): refreshing host & toolchain stamps ==="
+          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ] && [ -f staging_dir/host/.prepared ] && ls staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+            echo "=== Toolchain cache HIT: refreshing host & toolchain stamps ==="
             mkdir -p build_dir/host/stamp
             find staging_dir/host -maxdepth 2 \( -name '.prepared' -o -path '*/stamp/*' \) -exec touch {} +
             sleep 1
@@ -215,9 +300,9 @@ jobs:
             echo "=== Toolchain cache MISS: will build and populate cache ==="
           fi
 
-          if [ -f .rust-host-stamps/dir.txt ] && [ -f staging_dir/hostpkg/stamp/.rust_installed ]; then
+          if [ "${{ steps.cache-rust-host.outputs.cache-hit }}" = "true" ] && [ -f .rust-host-stamps/dir.txt ] && [ -f staging_dir/hostpkg/stamp/.rust_installed ]; then
             RUST_BUILD_REL="$(cat .rust-host-stamps/dir.txt)"
-            echo "=== Rust/host cache RESTORED (exact=${{ steps.cache-rust-host.outputs.cache-hit }}): restoring stamps into ${RUST_BUILD_REL} ==="
+            echo "=== Rust/host cache HIT: restoring stamps into ${RUST_BUILD_REL} ==="
             mkdir -p "${RUST_BUILD_REL}"
             cp -a .rust-host-stamps/stamps/. "${RUST_BUILD_REL}/"
             sleep 1
@@ -251,7 +336,7 @@ jobs:
           fi
 
       - name: Snapshot rust/host dot-stamps for cache
-        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache && steps.cache-rust-host.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.patches_only && inputs.use_toolchain_cache && steps.feed-hashes.outputs.rust_hash != 'none' && steps.cache-rust-host.outputs.cache-hit != 'true' }}
         working-directory: ponwrt
         run: |
           RUST_DIR="$(find build_dir/target-*/host -maxdepth 1 -type d -name 'rustc-*-src' | head -n 1 || true)"
@@ -288,14 +373,30 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Create GitHub Release (optional)
-        if: ${{ !inputs.patches_only && inputs.create_release && inputs.release_tag != '' }}
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ !inputs.patches_only && inputs.create_release && inputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ponwrt-xg040g-md-${{ github.run_number }}
+          path: out
+
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PONWRT_SHA: ${{ needs.build.outputs.ponwrt_sha }}
+          PON_DRIVERS_REF: ${{ inputs.pon_drivers_ref }}
         run: |
-          gh release create "${{ inputs.release_tag }}" out/* \
+          gh release create "$RELEASE_TAG" out/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Nokia XG-040G-MD PonWrt ${{ inputs.release_tag }}" \
-            --notes "Built from pbs05/ponwrt @ \`${{ inputs.ponwrt_ref }}\` and Sourgrapes42/openwrt-pon-drivers @ \`${{ inputs.pon_drivers_ref }}\`." \
+            --title "Nokia XG-040G-MD PonWrt ${RELEASE_TAG}" \
+            --notes "Built from pbs05/ponwrt @ \`${PONWRT_SHA}\` and Sourgrapes42/openwrt-pon-drivers @ \`${PON_DRIVERS_REF}\`." \
             --prerelease

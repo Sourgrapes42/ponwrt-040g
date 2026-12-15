@@ -1,0 +1,25 @@
+# Stage 1: Assign a non-default conntrack zone before nf_conntrack_bridge (-200)
+# so 675-02 parses ETH_P_PPP_SES (0x8864) and double-VLAN frames natively
+# without br_netfilter.
+#
+# Install into /usr/share/nftables.d/ruleset-post/98-bridge-pppoe-zones.nft
+# (NEVER /etc/nftables.d/, which is included inside `table inet fw4`).
+#
+# Verify `nft list flowtable bridge fw4 fb` exists before deploying stage 2
+# (requires firewall.@defaults[0].flow_offloading=1 and flow_offloading_hw=1).
+
+table bridge fw4 {
+	chain prerouting_pppoe_zones {
+		type filter hook prerouting priority -300; policy accept;
+
+		# Topology A: VLAN subinterface bridge port (e.g. br-wan = { lan1, pon0.10 })
+		# Supported natively by 951-03. Adjust interface names / VLAN ID as needed.
+		iifname { "lan1", "pon0.10" } ct zone set 10
+
+		# Topology B: VLAN-aware single bridge (physical pon0 + lan1 with bridge-vlan)
+		# Comment out Topology A above and uncomment below (adjust VID / pvid):
+		# iifname "pon0" vlan id 10 ct zone set 10
+		# iifname "lan1" vlan id 10 ct zone set 10
+		# (If lan1 is untagged PVID 10, match `iifname "lan1" ct zone set 10`.)
+	}
+}
