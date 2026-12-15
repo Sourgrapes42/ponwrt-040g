@@ -264,18 +264,19 @@ jobs:
           NF="$K/net/netfilter"
 
           echo "=== airoha_qdma_rx_process() head ==="
-          awk '/^static int airoha_qdma_rx_process\(/{p=1} p{print NR": "$0} p&&/^}/{exit}' "$ETH/airoha_eth.c" | head -n 36
+          RX_FN="$(awk '/^static int airoha_qdma_rx_process\(/{p=1} p{print NR": "$0} p&&/^}/{exit}' "$ETH/airoha_eth.c")"
+          printf '%s\n' "$RX_FN" | head -n 36
           grep -n 'while (q->queued && done < budget)' "$ETH/airoha_eth.c"
           grep -n 'dma_rmb();' "$ETH/airoha_eth.c"
-          if grep -Fq 'while (done < budget)' "$ETH/airoha_eth.c"; then
-            echo "FAIL: unbounded while (done < budget) still present" >&2
+          if printf '%s\n' "$RX_FN" | grep -Fq 'while (done < budget)'; then
+            echo "FAIL: unbounded while (done < budget) still present in airoha_qdma_rx_process" >&2
             exit 1
           fi
-          if grep -Fq 'WRITE_ONCE(desc->ctrl, 0)' "$ETH/airoha_eth.c"; then
-            echo "FAIL: WRITE_ONCE(desc->ctrl, 0) must not be present" >&2
+          if printf '%s\n' "$RX_FN" | grep -Fq 'WRITE_ONCE(desc->ctrl, 0)'; then
+            echo "FAIL: WRITE_ONCE(desc->ctrl, 0) must not be present in airoha_qdma_rx_process" >&2
             exit 1
           fi
-          echo "OK: QDMA RX loop bounded safely with dma_rmb()"
+          echo "OK: QDMA RX loop bounded safely with upstream dma_rmb()"
 
           echo "=== RX_DSCP_NUM (expect 1/6 -> 256) ==="
           grep -n -A6 'define RX_DSCP_NUM' "$ETH/airoha_eth.h"

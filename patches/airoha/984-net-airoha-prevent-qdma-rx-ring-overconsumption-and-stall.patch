@@ -1,5 +1,5 @@
 From: grislux55 <jebchou.hg@gmail.com>
-Subject: [PATCH] net: airoha: bound QDMA RX loop by q->queued and add dma_rmb()
+Subject: [PATCH] net: airoha: bound QDMA RX loop by q->queued
 
 airoha_qdma_fill_rx_queue() intentionally leaves the descriptor at q->head
 unposted (q->queued < q->ndesc - 1) so REG_RX_CPU_IDX never equals
@@ -7,13 +7,11 @@ REG_RX_DMA_IDX while buffers remain posted. However, airoha_qdma_rx_process()
 previously looped on (done < budget) without checking q->queued.
 
 Bound airoha_qdma_rx_process() by q->queued so q->tail can never walk past
-q->head into unposted descriptors or drive q->queued negative. Add dma_rmb()
-after observing QDMA_DESC_DONE_MASK so weakly-ordered ARM64 CPUs cannot
-speculatively read descriptor metadata/payload ahead of the DONE flag.
-
-Note: Deliberately do NOT write WRITE_ONCE(desc->ctrl, 0) upon consumption
-(wiping QDMA_DESC_LEN_MASK risks delivering poisoned pages as reported in
-upstream netdev v2 review; bounding by q->queued is strictly sufficient).
+q->head into unposted descriptors or drive q->queued negative. Upstream
+Linux 6.18.60 already carries dma_rmb() after QDMA_DESC_DONE_MASK, and we
+deliberately do not write WRITE_ONCE(desc->ctrl, 0) upon consumption
+(clearing QDMA_DESC_LEN_MASK risks delivering poisoned pages as reported in
+upstream netdev v2 review).
 
 Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 Signed-off-by: Sourgrapes42 <Sourgrapes42@users.noreply.github.com>
@@ -29,11 +27,3 @@ Signed-off-by: Sourgrapes42 <Sourgrapes42@users.noreply.github.com>
  		struct airoha_queue_entry *e = &q->entry[q->tail];
  		struct airoha_qdma_desc *desc = &q->desc[q->tail];
  		u32 hash, reason, msg0, msg1, desc_ctrl;
-@@ -991,6 +991,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
- 		if (!(desc_ctrl & QDMA_DESC_DONE_MASK))
- 			break;
- 
-+		dma_rmb();
- 		q->tail = (q->tail + 1) % q->ndesc;
- 		q->queued--;
- 
