@@ -200,7 +200,7 @@ jobs:
             ponwrt/staging_dir/target-*/host
             ponwrt/staging_dir/hostpkg/stamp/.rust_installed
             ponwrt/.rust-host-stamps
-          key: ponwrt-040g-rust-host-v1-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ steps.feed-hashes.outputs.rust_hash }}
+          key: ponwrt-040g-rust-host-v2-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ steps.feed-hashes.outputs.rust_hash }}
 
       - name: Configure single-target XG-040G-MD
         working-directory: ponwrt
@@ -209,6 +209,7 @@ jobs:
           make defconfig
           REQUIRED_SYMS=(
             CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi
+            CONFIG_AUTOREMOVE
             CONFIG_KERNEL_DEBUG_FS
             CONFIG_KERNEL_DEVMEM
             CONFIG_BUSYBOX_CONFIG_DEVMEM
@@ -315,13 +316,14 @@ jobs:
             mkdir -p "${RUST_BUILD_REL}"
             cp -a .rust-host-stamps/stamps/. "${RUST_BUILD_REL}/"
             sleep 1
-            find "${RUST_BUILD_REL}" -maxdepth 1 -name '.prepared*' -exec touch {} +
+            find "${RUST_BUILD_REL}" -maxdepth 1 -name '.prepared*' ! -name '*_check' -exec touch {} +
             sleep 1
             [ -f "${RUST_BUILD_REL}/.configured" ] && touch "${RUST_BUILD_REL}/.configured"
             sleep 1
             [ -f "${RUST_BUILD_REL}/.built" ] && touch "${RUST_BUILD_REL}/.built"
             sleep 1
             touch staging_dir/hostpkg/stamp/.rust_installed
+            ls -la "${RUST_BUILD_REL}" staging_dir/hostpkg/stamp/.rust_installed
           else
             echo "=== Rust/host cache MISS: will build and populate cache ==="
           fi
@@ -353,7 +355,7 @@ jobs:
             rm -rf .rust-host-stamps
             mkdir -p .rust-host-stamps/stamps
             printf '%s\n' "$RUST_DIR" > .rust-host-stamps/dir.txt
-            find "$RUST_DIR" -maxdepth 1 -type f -name '.*' -exec cp -a {} .rust-host-stamps/stamps/ \;
+            find "$RUST_DIR" -maxdepth 1 -type f -name '.*' ! -name '*_check' -exec cp -a {} .rust-host-stamps/stamps/ \;
             ls -la .rust-host-stamps/stamps/
           fi
 
