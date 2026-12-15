@@ -19,24 +19,30 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
 index d7e73b3..795fe16 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -4881,6 +4881,33 @@ void airoha_eth_pon_unregister_controller(struct net_device *netdev,
+@@ -4881,6 +4881,42 @@ void airoha_eth_pon_unregister_controller(struct net_device *netdev,
  }
  EXPORT_SYMBOL_GPL(airoha_eth_pon_unregister_controller);
  
++static DEFINE_SPINLOCK(airoha_pon_mbi_rx_lock);
++
 +int airoha_eth_pon_mbi_rx_terminate(struct net_device *netdev)
 +{
 +	struct airoha_gdm_dev *dev;
 +	struct airoha_eth *eth;
++	unsigned long flags;
 +	u32 val;
 +	int err;
 +
 +	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
 +		return -EINVAL;
++	if (netdev->reg_state != NETREG_REGISTERED || !netif_device_present(netdev))
++		return -ENODEV;
 +	dev = netdev_priv(netdev);
 +	if (!test_bit(AIROHA_DEV_F_PON, &dev->flags))
 +		return -EOPNOTSUPP;
 +
 +	eth = dev->eth;
++	spin_lock_irqsave(&airoha_pon_mbi_rx_lock, flags);
 +	airoha_fe_set(eth, REG_GDM_CHN_RLS(AIROHA_GDM2_IDX),
 +		      MBI_RX_TERMINATE_MASK);
 +	err = read_poll_timeout_atomic(airoha_fe_rr, val,
@@ -45,6 +51,9 @@ index d7e73b3..795fe16 100644
 +				       REG_GDM_CHN_RLS(AIROHA_GDM2_IDX));
 +	airoha_fe_clear(eth, REG_GDM_CHN_RLS(AIROHA_GDM2_IDX),
 +			MBI_RX_TERMINATE_MASK);
++	/* Flush posted MMIO clear before caller releases PON MAC SW_RST. */
++	(void)airoha_fe_rr(eth, REG_GDM_CHN_RLS(AIROHA_GDM2_IDX));
++	spin_unlock_irqrestore(&airoha_pon_mbi_rx_lock, flags);
 +
 +	return err;
 +}

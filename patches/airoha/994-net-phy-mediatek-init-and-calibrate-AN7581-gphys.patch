@@ -29,7 +29,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  #include <linux/mfd/syscon.h>
  #include <linux/module.h>
  #include <linux/nvmem-consumer.h>
-@@ -1418,8 +1419,899 @@
+@@ -1418,8 +1419,925 @@
  	return mt798x_phy_calibration(phydev);
  }
  
@@ -429,7 +429,13 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +
 +		e0_hi = __phy_package_read_mmd(phydev, 0, MDIO_MMD_VEND1,
 +					       MTK_PHY_RG_ANA_CAL_RG5);
-+		e0_hi = (e0_hi < 0) ? 0 : (e0_hi & 0xffc0);
++		if (e0_hi < 0) {
++			phydev_warn(phydev,
++				    "AN7581 port %u pair %u R45 read failed: %d\n",
++				    offset, pair, e0_hi);
++			continue;
++		}
++		e0_hi &= 0xffc0;
 +		__phy_package_write_mmd(phydev, 0, MDIO_MMD_VEND1,
 +					MTK_PHY_RG_ANA_CAL_RG5, e0_hi | idx);
 +		__phy_package_write_mmd(phydev, offset, MDIO_MMD_VEND1,
@@ -466,8 +472,12 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +		}
 +		reg_val = __phy_package_read_mmd(phydev, offset, MDIO_MMD_VEND1,
 +						 dst_reg);
-+		if (reg_val < 0)
-+			reg_val = 0;
++		if (reg_val < 0) {
++			phydev_warn(phydev,
++				    "AN7581 port %u pair %u R45 dst read failed: %d\n",
++				    offset, pair, reg_val);
++			continue;
++		}
 +		if (pair & 1)
 +			reg_val = (reg_val & 0xff80) | r45_val | 0x0080;
 +		else
@@ -499,6 +509,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +		u16 keep_mask = (pair & 1) ? 0xffc0 : 0xc0ff;
 +		int init_out, out, step, tbl_idx;
 +		u16 base_val, ofs_val;
++		bool flipped = false;
 +
 +		__phy_package_write_mmd(phydev, offset, MDIO_MMD_VEND1,
 +					0x0dd, tx_dd[pair]);
@@ -513,7 +524,13 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +
 +		reg_val = __phy_package_read_mmd(phydev, offset, MDIO_MMD_VEND1,
 +						 dst_reg);
-+		base_val = (reg_val < 0) ? 0 : (reg_val & keep_mask);
++		if (reg_val < 0) {
++			phydev_warn(phydev,
++				    "AN7581 port %u pair %u TX offset read failed: %d\n",
++				    offset, pair, reg_val);
++			continue;
++		}
++		base_val = reg_val & keep_mask;
 +		__phy_package_write_mmd(phydev, offset, MDIO_MMD_VEND1,
 +					dst_reg, base_val);
 +
@@ -529,15 +546,22 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +						dst_reg,
 +						base_val | (ofs_val << shift));
 +			out = __an7581_phy_cal_step(phydev);
-+			if (out < 0) {
-+				__phy_package_write_mmd(phydev, offset,
-+							MDIO_MMD_VEND1,
-+							dst_reg, base_val);
++			if (out < 0)
++				break;
++			if (out != init_out) {
++				flipped = true;
 +				break;
 +			}
-+			if (out != init_out || (ofs_val & ~0x20) == 0x1f)
++			if ((ofs_val & ~0x20) == 0x1f)
 +				break;
 +			tbl_idx = (tbl_idx + step) & 0x3f;
++		}
++		if (!flipped) {
++			__phy_package_write_mmd(phydev, offset, MDIO_MMD_VEND1,
++						dst_reg, base_val);
++			phydev_warn(phydev,
++				    "AN7581 port %u pair %u TX offset calibration failed, using default\n",
++				    offset, pair);
 +		}
 +	}
 +
@@ -847,6 +871,8 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +	phy_lock_mdio_bus(phydev);
 +
 +	for (offset = 0; offset < AN7581_PHY_COUNT; offset++) {
++		__phy_package_write(phydev, offset, MTK_EXT_PAGE_ACCESS,
++				    MTK_PHY_PAGE_STANDARD);
 +		for (i = 0; i < ARRAY_SIZE(an7581_phy_cfg_cl45); i++)
 +			__phy_package_write_mmd(phydev, offset,
 +						an7581_phy_cfg_cl45[i].devad,
