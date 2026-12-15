@@ -1,0 +1,8 @@
+#!/bin/sh
+# Re-sync bridge PPPoE hardware offload after interface bring-up/change.
+case "$ACTION" in
+	ifup|ifupdate|ifdown)
+		[ -x /usr/sbin/ponwrt-bridge-pppoe-offload ] && \
+			/usr/sbin/ponwrt-bridge-pppoe-offload --sync-fb &
+		;;
+esac

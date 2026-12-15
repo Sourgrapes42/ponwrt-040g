@@ -1,0 +1,13 @@
+#!/bin/sh
+# Re-sync bridge PPPoE hardware offload when a bridge or PON VLAN netdev appears/vanishes
+# (covers unmanaged bridges outside firewall zones where iface hotplug may not fire).
+case "$ACTION" in
+	add|remove|move)
+		case "$INTERFACE" in
+			br-*|pon*|lan*)
+				[ -x /usr/sbin/ponwrt-bridge-pppoe-offload ] && \
+					(sleep 1; /usr/sbin/ponwrt-bridge-pppoe-offload --sync-fb) &
+				;;
+		esac
+		;;
+esac

@@ -8,7 +8,10 @@ Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHu
 - **Zero-`br_netfilter` Bridged VLAN & PPPoE Hardware Offload**:
   - Uses native `nf_conntrack_bridge` (`675-02`) + `table bridge fw4` (`flowtable fb`) + `951-01~03` (no `kmod-br-netfilter`, no legacy `ip_tables`).
   - `951-03` fixes the two `675-09/11` gaps for bridged PPPoE (computes TCP `thoff` directly on `NFPROTO_BRIDGE`, masks 12-bit VID for non-zero 802.1p PCP, parses inline VLAN+PPPoE sequentially) and supports **both** VLAN-aware bridges (physical `pon0` + `lan1`) and VLAN subinterface bridge ports (`br-wan = { lan1, pon0.10 }`).
-  - Ready-to-use two-stage nftables templates are installed to `/etc/ponwrt-040g/nftables-examples/` (`98-bridge-pppoe-zones.nft` & `99-bridge-pppoe-offload.nft`). After enabling `flow_offloading=1` and `flow_offloading_hw=1` and confirming `nft list flowtable bridge fw4 fb` exists, copy them to `/usr/share/nftables.d/ruleset-post/`, adjust interface/VLAN names, and run `fw4 check && fw4 reload`.
+  - **Zero-touch automatic VLAN/PPPoE offload (any VLAN ID `1..4094`)**:
+    - `/etc/uci-defaults/95-ponwrt-040g-offload` enables `flow_offloading=1` / `flow_offloading_hw=1` by default and registers `/usr/sbin/ponwrt-bridge-pppoe-offload` as a `fw4`-compatible `firewall` script include.
+    - `/usr/sbin/ponwrt-bridge-pppoe-offload` (also triggered via `iface`/`net` hotplug) auto-discovers active PON bridges at runtime — supporting arbitrary VLAN IDs (`pon0.<VID>` subinterfaces, multiple WAN VLAN bridges, untagged PON bridges, and VLAN-aware `bridge-vlan` trunks/access/hybrid ports), skips `br-iptv` by default (configurable in `/etc/ponwrt-040g/bridge-pppoe.conf`, preserved across `sysupgrade`), and atomically installs `ct zone` + `flow add @fb` rules only when `flowtable fb` exists.
+    - Inspect what rules will be applied at any time with `/usr/sbin/ponwrt-bridge-pppoe-offload --dry-run`. Reference static templates remain under `/etc/ponwrt-040g/nftables-examples/`.
 - **PON Drivers**: Uses [Sourgrapes42/openwrt-pon-drivers](https://github.com/Sourgrapes42/openwrt-pon-drivers) (`040g-mbi-fix` branch) with O5 RX MBI FIFO overrun MAC reset/debounce, GDM2 `MBI_RX_TERMINATE` unlock, EN7572 locking + BOSA CRC validation (wired via DTS `calibration-magic`/`calibration-crc`), O7 default broadcast PIK restore, and `jiffies` underflow fixes.
 - **Kernel Overlay Patches** (`patches/airoha/`):
   - **Group A (Stability & PHY)**:
@@ -28,7 +31,24 @@ Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHu
     - `997-02`: Dynamic PPE UPDMEM SMAC slot allocation for routed IPv6 flows (bridged IPv6 uses `smac_id = 0xf` at zero slot cost).
     - `997-04`: Gracefully tolerate unsupported NPU flow-stats setup when `CONFIG_NET_AIROHA_FLOW_STATS=y` is enabled.
 
-## Usage
+## Local Docker build
+
+Use Docker Compose on an x86-64 Linux host with `ponwrt`, `ponwrt-040g` and `openwrt-pon-drivers` checked out side by side. Run these commands from `ponwrt-040g`. The Ubuntu 24.04 container runs as UID 1000 and needs write access to `out/local`.
+
+```sh
+mkdir -p out/local
+docker compose run --rm --build builder check
+docker compose run --rm builder patches
+docker compose run --rm builder firmware
+```
+
+Each command can run independently once the image exists. `check` tests the local driver and checks host tools inside the container. `patches` also resolves the target configuration and prepares the patched kernel. `firmware` includes both stages and builds the recovery and sysupgrade images. It writes a new `out/local/firmware-*` directory with the images, build metadata and `sha256sums`. The default is eight build jobs. Use `JOBS=4 docker compose run --rm builder firmware` to lower it.
+
+The three checkouts are mounted read-only. The base comes from `../ponwrt` at its current Git `HEAD`. The overlay and local driver include working tree edits. The local build skips the unused `video` feed to avoid its Qt5 Kconfig cycle. External feeds and the four extra LuCI packages are fetched on first use. The project volume keeps them, downloads, ccache and build directories for subsequent runs.
+
+Run `docker compose down --volumes` to discard this project's build tree and caches, including any generated package signing keys. Exported files in `out/local` stay on disk. To also remove the builder image, use `docker image rm ponwrt-040g-builder:24.04`. The Ubuntu base image and Docker's shared build cache may remain.
+
+## GitHub Actions
 
 Trigger **Actions → Build Nokia XG-040G-MD (PonWrt)** (`workflow_dispatch`):
 

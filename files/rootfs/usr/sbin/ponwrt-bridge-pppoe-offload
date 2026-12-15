@@ -1,0 +1,448 @@
+#!/bin/sh
+# Dynamic zero-touch bridged VLAN / PPPoE hardware offload manager for PonWrt (AN7581).
+#
+# Automatically discovers active Linux bridges carrying PON traffic (any VLAN ID
+# 1..4094, untagged PON, multiple VLAN bridges, or VLAN-aware bridge-vlan setups)
+# and atomically maintains two dedicated chains inside `table bridge fw4`:
+#   - prerouting_pppoe_zones (priority -300): assigns non-default ct zone before
+#     nf_conntrack_bridge (-200) so 675-02 tracks ETH_P_PPP_SES / double-VLAN.
+#   - forward_pppoe_offload (priority filter + 1): offloads established flows in
+#     those zones into `flowtable fb` (handled by 675-01~14 + 951-01~03).
+#
+# Modes:
+#   (default)   Apply rules atomically to existing `table bridge fw4` (called by fw4 include).
+#   --sync-fb   Check if `flowtable fb` is missing any active bridge lower devices;
+#               if so trigger `fw4 reload`, otherwise apply rules directly (called by hotplug).
+#   --dry-run   Print generated nftables commands to stdout without modifying kernel state.
+
+set -eu
+
+CONF="${PONWRT_BRIDGE_PPPOE_CONF:-/etc/ponwrt-040g/bridge-pppoe.conf}"
+SYS_NET="${PONWRT_SYS_NET:-/sys/class/net}"
+PROC_VLAN="${PONWRT_PROC_VLAN:-/proc/net/vlan}"
+LOCK_DIR="${PONWRT_LOCK_DIR:-/var/lock/ponwrt-bridge-pppoe.lock}"
+
+ENABLED=1
+PON_DEV_PATTERN="pon*"
+EXCLUDE_BRIDGES="br-iptv iptv"
+INCLUDE_BRIDGES=""
+
+[ -r "$CONF" ] && . "$CONF"
+
+MODE="apply"
+case "${1:-}" in
+	--dry-run) MODE="dry-run" ;;
+	--sync-fb) MODE="sync-fb" ;;
+	""|--apply) MODE="apply" ;;
+	*)
+		echo "Usage: $0 [--apply|--sync-fb|--dry-run]" >&2
+		exit 1
+		;;
+esac
+
+log_msg() {
+	if command -v logger >/dev/null 2>&1; then
+		logger -t ponwrt-pppoe-offload "$1"
+	fi
+}
+
+in_word_list() {
+	local needle="$1" list="$2" w
+	for w in $list; do
+		[ "$w" = "$needle" ] && return 0
+	done
+	return 1
+}
+
+matches_pon_pattern() {
+	local dev="$1" pat rc=1
+	set -f
+	for pat in $PON_DEV_PATTERN; do
+		# shellcheck disable=SC2254
+		case "$dev" in
+			$pat) rc=0; break ;;
+		esac
+	done
+	set +f
+	return "$rc"
+}
+
+resolve_real_dev() {
+	local d="$1" depth=0 lower target link
+	while [ "$depth" -lt 4 ]; do
+		lower=""
+		for target in "$SYS_NET/$d"/lower_*; do
+			[ -e "$target" ] || [ -L "$target" ] || continue
+			if [ -L "$target" ]; then
+				link="$(readlink "$target")"
+				lower="$(basename "$link")"
+			else
+				lower="${target##*/lower_}"
+			fi
+			break
+		done
+		if [ -z "$lower" ] && [ -r "$PROC_VLAN/$d" ]; then
+			lower="$(awk '/^Device:/{print $2; exit}' "$PROC_VLAN/$d")"
+		fi
+		[ -n "$lower" ] || break
+		[ "$lower" = "$d" ] && break
+		d="$lower"
+		depth=$((depth + 1))
+	done
+	printf '%s\n' "$d"
+}
+
+get_vlan_dev_vid() {
+	local dev="$1" vid=""
+	if [ -r "$PROC_VLAN/$dev" ]; then
+		vid="$(awk '{for(i=1;i<=NF;i++) if($i=="VID:") {print $(i+1); exit}}' "$PROC_VLAN/$dev")"
+	fi
+	if [ -z "$vid" ] && command -v ip >/dev/null 2>&1; then
+		vid="$(ip -d link show dev "$dev" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="id" && $(i-2)=="protocol") {print $(i+1); exit}}')"
+	fi
+	case "$vid" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	if [ "$vid" -ge 1 ] && [ "$vid" -le 4094 ]; then
+		printf '%s\n' "$vid"
+		return 0
+	fi
+	return 1
+}
+
+read_bridge_vlans() {
+	if [ -n "${PONWRT_BRIDGE_VLAN_FILE:-}" ] && [ -r "$PONWRT_BRIDGE_VLAN_FILE" ]; then
+		cat "$PONWRT_BRIDGE_VLAN_FILE"
+	elif command -v bridge >/dev/null 2>&1; then
+		bridge vlan show 2>/dev/null || true
+	fi
+}
+
+USED_ZONES=""
+NEXT_FALLBACK_ZONE=4096
+
+ALLOC_ZONE=""
+alloc_zone() {
+	local preferred="$1" z
+	if [ -n "$preferred" ] && ! in_word_list "$preferred" "$USED_ZONES"; then
+		USED_ZONES="${USED_ZONES:+$USED_ZONES }$preferred"
+		ALLOC_ZONE="$preferred"
+		return 0
+	fi
+	z="$NEXT_FALLBACK_ZONE"
+	while in_word_list "$z" "$USED_ZONES"; do
+		z=$((z + 1))
+	done
+	NEXT_FALLBACK_ZONE=$((z + 1))
+	USED_ZONES="${USED_ZONES:+$USED_ZONES }$z"
+	ALLOC_ZONE="$z"
+}
+
+# Outputs rules into global variables:
+#   PRE_RULES   - newline-separated nft `add rule bridge fw4 prerouting_pppoe_zones ...`
+#   ACTIVE_ZONES - space-separated zone IDs
+#   REQ_REAL_DEVS - space-separated physical lower devices required in `flowtable fb`
+PRE_RULES=""
+ACTIVE_ZONES=""
+REQ_REAL_DEVS=""
+
+add_req_real_dev() {
+	local d="$1"
+	in_word_list "$d" "$REQ_REAL_DEVS" || REQ_REAL_DEVS="${REQ_REAL_DEVS:+$REQ_REAL_DEVS }$d"
+}
+
+add_active_zone() {
+	local z="$1"
+	in_word_list "$z" "$ACTIVE_ZONES" || ACTIVE_ZONES="${ACTIVE_ZONES:+$ACTIVE_ZONES }$z"
+}
+
+append_pre_rule() {
+	PRE_RULES="${PRE_RULES}add rule bridge fw4 prerouting_pppoe_zones $1
+"
+}
+
+discover_rules() {
+	local br_path br brif_dir port real_dev has_pon ports vlan_filtering
+	local pon_vid vid zone quoted_ports pvid_ports tagged_ports
+	local bv_out pon_vids port_has_vid
+
+	[ "$ENABLED" = "1" ] || return 0
+
+	bv_out=""
+
+	for br_path in "$SYS_NET"/*/bridge; do
+		[ -d "$br_path" ] || continue
+		br="$(basename "$(dirname "$br_path")")"
+
+		if in_word_list "$br" "$EXCLUDE_BRIDGES"; then
+			continue
+		fi
+
+		brif_dir="$SYS_NET/$br/brif"
+		[ -d "$brif_dir" ] || continue
+
+		has_pon=0
+		ports=""
+		pon_vid=""
+		for port in "$brif_dir"/*; do
+			[ -e "$port" ] || [ -L "$port" ] || continue
+			port="$(basename "$port")"
+			ports="${ports:+$ports }$port"
+			real_dev="$(resolve_real_dev "$port")"
+			if matches_pon_pattern "$real_dev"; then
+				has_pon=1
+				if [ -z "$pon_vid" ]; then
+					pon_vid="$(get_vlan_dev_vid "$port" || true)"
+				fi
+			fi
+		done
+
+		# Need at least 2 ports in a bridge to forward between them
+		set -- $ports
+		[ "$#" -ge 2 ] || continue
+
+		if [ "$has_pon" -ne 1 ] && ! in_word_list "$br" "$INCLUDE_BRIDGES"; then
+			continue
+		fi
+
+		for port in $ports; do
+			add_req_real_dev "$(resolve_real_dev "$port")"
+		done
+
+		vlan_filtering=0
+		if [ -r "$br_path/vlan_filtering" ]; then
+			vlan_filtering="$(cat "$br_path/vlan_filtering" 2>/dev/null || echo 0)"
+		fi
+
+		if [ "$vlan_filtering" = "1" ]; then
+			# VLAN-aware bridge: discover every VLAN ID shared between PON port(s) and peer port(s)
+			[ -n "$bv_out" ] || bv_out="$(read_bridge_vlans)"
+
+			# Parse `bridge vlan show` lines into "port vid pvid(0|1) untagged(0|1)"
+			# Emit PVID rules first, then tagged VLAN rules (so hybrid ports override cleanly).
+			pon_vids="$(printf '%s\n' "$bv_out" | awk -v plist=" $ports " -v ponlist="$(
+				out=" "
+				for port in $ports; do
+					real_dev="$(resolve_real_dev "$port")"
+					if matches_pon_pattern "$real_dev" || in_word_list "$br" "$INCLUDE_BRIDGES"; then
+						out="${out}${port} "
+					fi
+				done
+				printf '%s' "$out"
+			)" '
+				/^port[[:space:]]+vlan-id/ { next }
+				/^[[:space:]]*$/ { next }
+				{
+					if ($0 ~ /^[^[:space:]]/) {
+						cur = $1
+						vid = $2
+					} else {
+						vid = $1
+					}
+					if (index(plist, " " cur " ") == 0) next
+					if (vid ~ /^[0-9]+-[0-9]+$/) {
+						split(vid, r, "-")
+						v1 = r[1] + 0; v2 = r[2] + 0
+					} else if (vid ~ /^[0-9]+$/) {
+						v1 = vid + 0; v2 = v1
+					} else {
+						next
+					}
+					if (v1 < 1) v1 = 1
+					if (v2 > 4094) v2 = 4094
+					for (v = v1; v <= v2; v++) {
+						if (index(ponlist, " " cur " ") > 0) pon_vid[v] = 1
+						else peer_vid[v] = 1
+					}
+				}
+				END {
+					for (v = 1; v <= 4094; v++) {
+						if (pon_vid[v] && peer_vid[v]) print v
+					}
+				}
+			')"
+
+			if [ -n "$pon_vids" ]; then
+				# First pass: allocate a zone per shared VID and emit PVID rules
+				for vid in $pon_vids; do
+					alloc_zone "$vid"
+					zone="$ALLOC_ZONE"
+					add_active_zone "$zone"
+					eval "ZONE_OF_VID_${vid}=$zone"
+				done
+
+				# PVID (untagged access/hybrid ingress) rules first
+				for port in $ports; do
+					for vid in $pon_vids; do
+						port_has_vid="$(printf '%s\n' "$bv_out" | awk -v target="$port" -v tv="$vid" '
+							/^port[[:space:]]+vlan-id/ { next }
+							/^[[:space:]]*$/ { next }
+							{
+								if ($0 ~ /^[^[:space:]]/) { cur = $1; v = $2 } else { v = $1 }
+								if (cur == target && v == tv && $0 ~ /PVID/) { print "1"; exit }
+							}
+						')"
+						if [ "$port_has_vid" = "1" ]; then
+							eval "zone=\$ZONE_OF_VID_${vid}"
+							append_pre_rule "iifname \"$port\" ct zone set $zone"
+						fi
+					done
+				done
+
+				# Tagged ingress rules second (override PVID on hybrid trunk ports)
+				for vid in $pon_vids; do
+					eval "zone=\$ZONE_OF_VID_${vid}"
+					tagged_ports=""
+					for port in $ports; do
+						port_has_vid="$(printf '%s\n' "$bv_out" | awk -v target="$port" -v tv="$vid" '
+							/^port[[:space:]]+vlan-id/ { next }
+							/^[[:space:]]*$/ { next }
+							{
+								if ($0 ~ /^[^[:space:]]/) { cur = $1; v = $2 } else { v = $1 }
+								if (cur == target && $0 !~ /PVID/) {
+									if (v ~ /^[0-9]+-[0-9]+$/) {
+										split(v, r, "-")
+										if ((tv + 0) >= (r[1] + 0) && (tv + 0) <= (r[2] + 0)) { print "1"; exit }
+									} else if (v == tv) {
+										print "1"; exit
+									}
+								}
+							}
+						')"
+						if [ "$port_has_vid" = "1" ]; then
+							tagged_ports="${tagged_ports:+$tagged_ports, }\"$port\""
+						fi
+					done
+					if [ -n "$tagged_ports" ]; then
+						case "$tagged_ports" in
+							*,*) append_pre_rule "iifname { $tagged_ports } vlan id $vid ct zone set $zone" ;;
+							*)   append_pre_rule "iifname $tagged_ports vlan id $vid ct zone set $zone" ;;
+						esac
+					fi
+				done
+				continue
+			fi
+		fi
+
+		# Non-VLAN-filtering bridge (e.g. br-wan = { lan1, pon0.<VID> } or untagged { lan1, pon0 })
+		alloc_zone "$pon_vid"
+		zone="$ALLOC_ZONE"
+		add_active_zone "$zone"
+		quoted_ports=""
+		for port in $ports; do
+			quoted_ports="${quoted_ports:+$quoted_ports, }\"$port\""
+		done
+		append_pre_rule "iifname { $quoted_ports } ct zone set $zone"
+	done
+}
+
+build_nft_script() {
+	local zone_set="" z
+	if [ -z "$ACTIVE_ZONES" ] || [ -z "$PRE_RULES" ]; then
+		return 1
+	fi
+	for z in $ACTIVE_ZONES; do
+		zone_set="${zone_set:+$zone_set, }$z"
+	done
+	printf '%s\n' "add chain bridge fw4 prerouting_pppoe_zones { type filter hook prerouting priority -300; policy accept; }"
+	printf '%s\n' "flush chain bridge fw4 prerouting_pppoe_zones"
+	printf '%s\n' "add chain bridge fw4 forward_pppoe_offload { type filter hook forward priority filter + 1; policy accept; }"
+	printf '%s\n' "flush chain bridge fw4 forward_pppoe_offload"
+	printf '%s' "$PRE_RULES"
+	case "$zone_set" in
+		*,*) printf 'add rule bridge fw4 forward_pppoe_offload ct zone { %s } ct state established flow add @fb\n' "$zone_set" ;;
+		*)   printf 'add rule bridge fw4 forward_pppoe_offload ct zone %s ct state established flow add @fb\n' "$zone_set" ;;
+	esac
+}
+
+cleanup_chains() {
+	nft list chain bridge fw4 forward_pppoe_offload >/dev/null 2>&1 && \
+		nft delete chain bridge fw4 forward_pppoe_offload 2>/dev/null || true
+	nft list chain bridge fw4 prerouting_pppoe_zones >/dev/null 2>&1 && \
+		nft delete chain bridge fw4 prerouting_pppoe_zones 2>/dev/null || true
+}
+
+acquire_lock() {
+	local tries=0 pid
+	mkdir -p "$(dirname "$LOCK_DIR")"
+	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		if [ -r "$LOCK_DIR/pid" ]; then
+			pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+			if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+				rm -rf "$LOCK_DIR"
+				continue
+			fi
+		fi
+		tries=$((tries + 1))
+		[ "$tries" -ge 30 ] && return 1
+		sleep 1
+	done
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+}
+
+discover_rules
+
+if [ "$MODE" = "dry-run" ]; then
+	if ! build_nft_script; then
+		echo "# No active PON bridge PPPoE offload rules generated"
+	fi
+	exit 0
+fi
+
+acquire_lock || exit 0
+
+if [ "$ENABLED" != "1" ]; then
+	cleanup_chains
+	exit 0
+fi
+
+# Respect user's firewall flow_offloading setting
+if command -v uci >/dev/null 2>&1; then
+	[ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)" = "1" ] || {
+		cleanup_chains
+		exit 0
+	}
+fi
+
+if [ -z "$ACTIVE_ZONES" ]; then
+	cleanup_chains
+	exit 0
+fi
+
+# In --sync-fb mode (hotplug), check whether flowtable fb already contains every
+# required physical lower device (e.g. pon0, lan1). If not, trigger fw4 reload
+# (which recreates fb and invokes this script via firewall include).
+if [ "$MODE" = "sync-fb" ] && [ -z "${PONWRT_BRIDGE_PPPOE_IN_RELOAD:-}" ]; then
+	fb_out="$(nft list flowtable bridge fw4 fb 2>/dev/null || true)"
+	need_reload=0
+	if [ -z "$fb_out" ]; then
+		need_reload=1
+	else
+		for d in $REQ_REAL_DEVS; do
+			if ! printf '%s\n' "$fb_out" | grep -Eq "(^|[^A-Za-z0-9_.-])${d}([^A-Za-z0-9_.-]|$)"; then
+				need_reload=1
+				break
+			fi
+		done
+	fi
+	if [ "$need_reload" = "1" ] && command -v fw4 >/dev/null 2>&1; then
+		rm -rf "$LOCK_DIR"
+		trap - EXIT INT TERM
+		PONWRT_BRIDGE_PPPOE_IN_RELOAD=1 fw4 reload >/dev/null 2>&1 || true
+		exit 0
+	fi
+fi
+
+# Never fail fw4 if flowtable fb does not exist (e.g. no firewall zones configured)
+if ! nft list flowtable bridge fw4 fb >/dev/null 2>&1; then
+	log_msg "skipping bridge PPPoE offload: flowtable bridge fw4 fb not present"
+	exit 0
+fi
+
+if build_nft_script | nft -f -; then
+	log_msg "applied bridge PPPoE offload (zones: $ACTIVE_ZONES; devs: $REQ_REAL_DEVS)"
+else
+	log_msg "failed to apply bridge PPPoE offload rules; cleaning up"
+	cleanup_chains
+fi

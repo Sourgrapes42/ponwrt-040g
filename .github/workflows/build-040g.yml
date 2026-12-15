@@ -238,6 +238,14 @@ jobs:
             exit 1
           fi
           echo "OK: all required .config symbols verified (zero br_netfilter)"
+          test -x package/base-files/files/usr/sbin/ponwrt-bridge-pppoe-offload
+          test -x package/base-files/files/etc/uci-defaults/95-ponwrt-040g-offload
+          test -x package/base-files/files/etc/hotplug.d/iface/25-ponwrt-bridge-pppoe
+          test -x package/base-files/files/etc/hotplug.d/net/25-ponwrt-bridge-pppoe
+          test -f package/base-files/files/etc/ponwrt-040g/bridge-pppoe.conf
+          test -f package/base-files/files/lib/upgrade/keep.d/ponwrt-040g
+          sh -n package/base-files/files/usr/sbin/ponwrt-bridge-pppoe-offload
+          sh -n package/base-files/files/etc/uci-defaults/95-ponwrt-040g-offload
           test -f package/base-files/files/etc/ponwrt-040g/nftables-examples/98-bridge-pppoe-zones.nft
           test -f package/base-files/files/etc/ponwrt-040g/nftables-examples/99-bridge-pppoe-offload.nft
           test -f target/linux/airoha/patches-6.18/951-03-netfilter-fix-bridge-pppoe-vlan-flow-offload.patch

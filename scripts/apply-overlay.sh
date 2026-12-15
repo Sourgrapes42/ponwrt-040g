@@ -143,12 +143,20 @@ sed -i 's|lan) ipad=${ipaddr:-"192\.168\.1\.1"} ;;|lan) ipad=${ipaddr:-"192.168.
 grep -q 'lan) ipad=${ipaddr:-"192\.168\.86\.1"} ;;' "$CFG_GEN"
 grep -n 'lan) ipad=' "$CFG_GEN"
 
-# 6. Install bridge PPPoE nftables templates into /etc/ponwrt-040g/nftables-examples/
-# (Kept outside /usr/share/nftables.d/ruleset-post/ until user enables flow_offloading
-# and selects bridge topology, avoiding fw4 abort if @fb does not yet exist.)
+# 6. Install zero-touch bridge PPPoE automation scripts & reference templates
+ROOTFS_SRC="$OVERLAY_DIR/files/rootfs"
+ROOTFS_DST="$PONWRT_DIR/package/base-files/files"
 NFT_SRC="$OVERLAY_DIR/files/nftables-examples"
-NFT_DST="$PONWRT_DIR/package/base-files/files/etc/ponwrt-040g/nftables-examples"
-echo "[6/6] Installing bridge PPPoE nftables templates into $NFT_DST"
+NFT_DST="$ROOTFS_DST/etc/ponwrt-040g/nftables-examples"
+echo "[6/6] Installing bridge PPPoE automation rootfs & templates into $ROOTFS_DST"
+if [ -d "$ROOTFS_SRC" ]; then
+	cp -av "$ROOTFS_SRC"/. "$ROOTFS_DST"/
+	chmod 0755 \
+		"$ROOTFS_DST/usr/sbin/ponwrt-bridge-pppoe-offload" \
+		"$ROOTFS_DST/etc/uci-defaults/95-ponwrt-040g-offload" \
+		"$ROOTFS_DST/etc/hotplug.d/iface/25-ponwrt-bridge-pppoe" \
+		"$ROOTFS_DST/etc/hotplug.d/net/25-ponwrt-bridge-pppoe"
+fi
 if [ -d "$NFT_SRC" ]; then
 	mkdir -p "$NFT_DST"
 	for f in "$NFT_SRC"/*.nft; do
