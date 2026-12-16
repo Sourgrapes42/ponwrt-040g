@@ -1,0 +1,376 @@
+From: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
+Subject: [PATCH] net: airoha: offload bridge flowtable entries to AN7581 native L2B
+
+On AN7581, bridged traffic whose destination MAC does not belong to a
+local GDM interface (such as bridged PPPoE between lan1 and pon0.10) is
+classified by the PPE hardware parser as native L2B (PPE_PKT_TYPE_BRIDGE)
+rather than IPv4/IPv6 5-tuple L4 flows. With 930-net-airoha-fix-native-l2b,
+airoha_ppe_foe_insert_entry() routes native L2B UNBIND slots exclusively to
+ppe->l2_flows (keyed by SMAC/DMAC), bypassing ppe->foe_flow.
+
+Meanwhile, nftables bridge flowtables (table bridge fw4) emit IPv4/IPv6
+5-tuple flow rules marked rule->is_bridge = true. Previously,
+airoha_ppe_flow_offload_replace() installed these into ppe->foe_flow as L4
+entries, so native L2B UNBIND entries never matched and bridge traffic stayed
+in the software fastpath (0 PPE BND entries).
+
+Wire rule->is_bridge flows on AN7581 into ppe->l2_flows cleanly:
+1. Map rule->is_bridge IPv4/IPv6 bridge flowtable rules on AN7581 to native
+   PPE_PKT_TYPE_BRIDGE templates: extract SMAC/DMAC from ETH mangles, keep
+   VLAN push tags (so PON egress selects GEM/T-CONT via 925), ignore PPPoE
+   push (native L2B preserves inner PPPoE frames verbatim), and clear TTL
+   decrement.
+2. Track multiple 5-tuple nftables flows sharing one {SMAC, DMAC} pair via
+   reference-counted FLOW_TYPE_L2_PROXY entries in eth->flow_table pointing
+   to a shared FLOW_TYPE_L2 template in ppe->l2_flows:
+   - Updating an L2 template tears down stale hardware subflows on path/VLAN
+     change.
+   - Destroying flows or invoking airoha_ppe_remove_egress_flows() on PON
+     bearer change cleanly tears down hardware L2B entries once refcnt hits 0.
+   - FLOW_CLS_STATS forwards idle-time refreshes to l2_parent so active L2B
+     entries keep nftables flowtable timeouts alive.
+3. Preserve the hardware-learned native L2B ingress key in
+   airoha_ppe_foe_commit_entry(), verify learned MACs match skb before
+   binding, and reuse existing L2_SUBFLOW nodes for the same hash slot.
+
+Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -550,6 +550,7 @@
+ 	FLOW_TYPE_L4,
+ 	FLOW_TYPE_L2,
+ 	FLOW_TYPE_L2_SUBFLOW,
++	FLOW_TYPE_L2_PROXY,
+ };
+ 
+ struct airoha_flow_table_entry {
+@@ -562,6 +563,8 @@
+ 	};
+ 
+ 	struct hlist_node l2_subflow_node; /* PPE L2 subflow entry */
++	struct airoha_flow_table_entry *l2_parent; /* shared L2 template for proxy */
++	u32 l2_refcnt;
+ 	u32 hash;
+ 
+ 	struct airoha_foe_stats64 stats;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1069,7 +1069,20 @@
+ 	struct airoha_npu *npu;
+ 	int err = 0;
+ 
+-	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
++	if (airoha_is_7581(eth) &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) ==
++	    PPE_PKT_TYPE_BRIDGE &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->ib1) ==
++	    PPE_PKT_TYPE_BRIDGE) {
++		struct airoha_foe_l2b native_l2 = hwe->l2b;
++
++		memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
++		/* Preserve the hardware-learned native L2B ingress key. */
++		memcpy(&hwe->l2b, &native_l2,
++		       offsetof(struct airoha_foe_l2b, data));
++	} else {
++		memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
++	}
+ 	wmb();
+ 
+ 	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+@@ -1131,17 +1144,29 @@
+ static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
+ 					     struct airoha_flow_table_entry *e)
+ {
++	struct airoha_flow_table_entry *free_l2 = NULL;
+ 	u8 smac_slot;
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 
+-	if (e->type == FLOW_TYPE_L2)
++	if (e->type == FLOW_TYPE_L2_PROXY) {
++		struct airoha_flow_table_entry *l2 = e->l2_parent;
++
++		e->l2_parent = NULL;
++		if (l2 && l2->l2_refcnt && --l2->l2_refcnt == 0) {
++			airoha_ppe_foe_remove_l2_flow(ppe, l2);
++			free_l2 = l2;
++		}
++	} else if (e->type == FLOW_TYPE_L2) {
+ 		airoha_ppe_foe_remove_l2_flow(ppe, e);
+-	else
++	} else {
+ 		airoha_ppe_foe_remove_flow(ppe, e);
++	}
+ 
+ 	spin_unlock_bh(&ppe_lock);
+ 
++	kfree(free_l2);
++
+ 	smac_slot = e->smac_slot;
+ 	e->smac_slot = 0;
+ 	airoha_ppe_put_smac_id(ppe, smac_slot);
+@@ -1198,13 +1223,26 @@
+ 	if (!hwe_p)
+ 		return -EINVAL;
+ 
+-	f = kzalloc(sizeof(*f), GFP_ATOMIC);
+-	if (!f)
+-		return -ENOMEM;
++	{
++		struct airoha_flow_table_entry *iter;
+ 
+-	hlist_add_head(&f->l2_subflow_node, &e->l2_flows);
+-	f->type = FLOW_TYPE_L2_SUBFLOW;
+-	f->hash = hash;
++		f = NULL;
++		hlist_for_each_entry(iter, &e->l2_flows, l2_subflow_node) {
++			if (iter->hash == hash) {
++				f = iter;
++				break;
++			}
++		}
++		if (!f) {
++			f = kzalloc(sizeof(*f), GFP_ATOMIC);
++			if (!f)
++				return -ENOMEM;
++
++			hlist_add_head(&f->l2_subflow_node, &e->l2_flows);
++			f->type = FLOW_TYPE_L2_SUBFLOW;
++			f->hash = hash;
++		}
++	}
+ 
+ 	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
+ 	hwe.ib1 = (hwe.ib1 & mask) | (e->data.ib1 & ~mask);
+@@ -1303,6 +1341,17 @@
+ 
+ l2_lookup:
+ 	airoha_ppe_foe_set_bridge_addrs(&br, eth_hdr(skb));
++	if (airoha_is_7581(ppe->eth) &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) ==
++	    PPE_PKT_TYPE_BRIDGE) {
++		const struct ethhdr *eh = eth_hdr(skb);
++
++		if (hwe->l2b.dest_mac_hi != br.dest_mac_hi ||
++		    hwe->l2b.dest_mac_lo != br.dest_mac_lo ||
++		    hwe->l2b.src_mac_hi != get_unaligned_be32(eh->h_source) ||
++		    hwe->l2b.src_mac_lo != get_unaligned_be16(eh->h_source + 4))
++			goto unlock;
++	}
+ 	e = rhashtable_lookup_fast(&ppe->l2_flows, &br,
+ 				   airoha_l2_flow_table_params);
+ 	if (e)
+@@ -1331,12 +1380,102 @@
+ 				       airoha_l2_flow_table_params);
+ }
+ 
++static bool airoha_ppe_l2_template_changed(const struct airoha_flow_table_entry *prev,
++					   const struct airoha_flow_table_entry *proxy)
++{
++	u32 ib1_mask = ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
++
++	if (prev->egress_dev != proxy->egress_dev)
++		return true;
++	if ((prev->data.ib1 & ib1_mask) != (proxy->data.ib1 & ib1_mask))
++		return true;
++	if (prev->data.bridge.ib2 != proxy->data.bridge.ib2 ||
++	    prev->data.bridge.data != proxy->data.bridge.data)
++		return true;
++	if (prev->data.bridge.l2.common.vlan1 != proxy->data.bridge.l2.common.vlan1 ||
++	    prev->data.bridge.l2.common.vlan2 != proxy->data.bridge.l2.common.vlan2 ||
++	    prev->data.bridge.l2.common.etype != proxy->data.bridge.l2.common.etype)
++		return true;
++
++	return false;
++}
++
++static int airoha_ppe_foe_l2_proxy_commit_entry(struct airoha_ppe *ppe,
++						struct airoha_flow_table_entry *proxy)
++{
++	struct airoha_flow_table_entry *l2, *prev;
++	int err = 0;
++	u32 ts;
++
++	l2 = kzalloc(sizeof(*l2), GFP_KERNEL);
++	if (!l2)
++		return -ENOMEM;
++
++	proxy->type = FLOW_TYPE_L2_PROXY;
++	proxy->hash = 0xffff;
++	proxy->l2_parent = NULL;
++
++	spin_lock_bh(&ppe_lock);
++
++	ts = airoha_ppe_get_timestamp(ppe);
++	prev = rhashtable_lookup_fast(&ppe->l2_flows, &proxy->data.bridge,
++				      airoha_l2_flow_table_params);
++	if (prev) {
++		if (!prev->l2_refcnt) {
++			err = -EEXIST;
++			goto unlock;
++		}
++		if (airoha_ppe_l2_template_changed(prev, proxy)) {
++			struct airoha_flow_table_entry *sub;
++			struct hlist_node *n;
++
++			hlist_for_each_entry_safe(sub, n, &prev->l2_flows,
++						  l2_subflow_node)
++				airoha_ppe_foe_remove_flow(ppe, sub);
++			prev->egress_dev = proxy->egress_dev;
++			memcpy(&prev->data, &proxy->data, sizeof(prev->data));
++		}
++		if (hlist_empty(&prev->l2_flows)) {
++			prev->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
++			prev->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_TIMESTAMP, ts);
++		}
++		prev->l2_refcnt++;
++		proxy->l2_parent = prev;
++		goto unlock;
++	}
++
++	l2->type = FLOW_TYPE_L2;
++	l2->hash = 0xffff;
++	l2->l2_refcnt = 1;
++	l2->egress_dev = proxy->egress_dev;
++	INIT_HLIST_HEAD(&l2->l2_flows);
++	memcpy(&l2->data, &proxy->data, sizeof(l2->data));
++	l2->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
++	l2->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_TIMESTAMP, ts);
++
++	err = rhashtable_insert_fast(&ppe->l2_flows, &l2->l2_node,
++				     airoha_l2_flow_table_params);
++	if (!err) {
++		proxy->l2_parent = l2;
++		l2 = NULL;
++	}
++
++unlock:
++	spin_unlock_bh(&ppe_lock);
++	kfree(l2);
++
++	return err;
++}
++
+ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
+ 					    struct airoha_flow_table_entry *e)
+ {
+ 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
+ 	u32 hash;
+ 
++	if (e->type == FLOW_TYPE_L2_PROXY)
++		return airoha_ppe_foe_l2_proxy_commit_entry(ppe, e);
++
+ 	if (type == PPE_PKT_TYPE_BRIDGE)
+ 		return airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
+ 
+@@ -1440,9 +1579,14 @@
+ static int airoha_ppe_entry_idle_time(struct airoha_ppe *ppe,
+ 				      struct airoha_flow_table_entry *e)
+ {
+-	airoha_ppe_foe_flow_entry_update(ppe, e);
++	struct airoha_flow_table_entry *target = e;
+ 
+-	return airoha_ppe_get_entry_idle_time(ppe, e->data.ib1);
++	if (e->type == FLOW_TYPE_L2_PROXY && e->l2_parent)
++		target = e->l2_parent;
++
++	airoha_ppe_foe_flow_entry_update(ppe, target);
++
++	return airoha_ppe_get_entry_idle_time(ppe, target->data.ib1);
+ }
+ 
+ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+@@ -1456,6 +1600,7 @@
+ 	struct flow_action_entry *act;
+ 	u8 dsfield = 0, l4proto = 0, smac_slot = 0;
+ 	struct airoha_foe_entry hwe;
++	bool bridge_l2b = false;
+ 	int err, i, offload_type;
+ 	u16 addr_type = 0;
+ 
+@@ -1508,10 +1653,20 @@
+ 		}
+ 		break;
+ 	case FLOW_DISSECTOR_KEY_IPV4_ADDRS:
+-		offload_type = PPE_PKT_TYPE_IPV4_HNAPT;
++		if (airoha_is_7581(eth) && rule->is_bridge) {
++			offload_type = PPE_PKT_TYPE_BRIDGE;
++			bridge_l2b = true;
++		} else {
++			offload_type = PPE_PKT_TYPE_IPV4_HNAPT;
++		}
+ 		break;
+ 	case FLOW_DISSECTOR_KEY_IPV6_ADDRS:
+-		offload_type = PPE_PKT_TYPE_IPV6_ROUTE_5T;
++		if (airoha_is_7581(eth) && rule->is_bridge) {
++			offload_type = PPE_PKT_TYPE_BRIDGE;
++			bridge_l2b = true;
++		} else {
++			offload_type = PPE_PKT_TYPE_IPV6_ROUTE_5T;
++		}
+ 		break;
+ 	default:
+ 		return -EOPNOTSUPP;
+@@ -1520,11 +1675,13 @@
+ 	flow_action_for_each(i, act, &rule->action) {
+ 		switch (act->id) {
+ 		case FLOW_ACTION_MANGLE:
+-			if (offload_type == PPE_PKT_TYPE_BRIDGE)
++			if (offload_type == PPE_PKT_TYPE_BRIDGE && !bridge_l2b)
+ 				return -EOPNOTSUPP;
+ 
+ 			if (act->mangle.htype == FLOW_ACT_MANGLE_HDR_TYPE_ETH)
+ 				airoha_ppe_flow_mangle_eth(act, &data.eth);
++			else if (bridge_l2b)
++				return -EOPNOTSUPP;
+ 			break;
+ 		case FLOW_ACTION_REDIRECT:
+ 			odev = act->dev;
+@@ -1544,6 +1701,10 @@
+ 		case FLOW_ACTION_VLAN_POP:
+ 			break;
+ 		case FLOW_ACTION_PPPOE_PUSH:
++			/* AN7581 native L2B preserves the inner PPPoE header verbatim. */
++			if (bridge_l2b)
++				break;
++
+ 			if (data.pppoe.num == 1 || data.vlan.num == 2)
+ 				return -EOPNOTSUPP;
+ 
+@@ -1560,7 +1721,8 @@
+ 		return -EINVAL;
+ 
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+-					   &data, l4proto, dsfield,
++					   &data, bridge_l2b ? 0 : l4proto,
++					   bridge_l2b ? 0 : dsfield,
+ 					   &egress_dev, rule->is_bridge,
+ 					   &smac_slot);
+ 	if (err) {
+@@ -1575,6 +1737,9 @@
+ 	if (rule->is_bridge || offload_type == PPE_PKT_TYPE_BRIDGE)
+ 		hwe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
+ 
++	if (bridge_l2b)
++		goto commit_entry;
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
+ 		struct flow_match_ports ports;
+ 
+@@ -1645,6 +1810,7 @@
+ 			goto put_smac;
+ 	}
+ 
++commit_entry:
+ 	e = kzalloc(sizeof(*e), GFP_KERNEL);
+ 	if (!e) {
+ 		err = -ENOMEM;
+@@ -1652,6 +1818,7 @@
+ 	}
+ 
+ 	INIT_LIST_HEAD(&e->gc_node);
++	e->type = bridge_l2b ? FLOW_TYPE_L2_PROXY : FLOW_TYPE_L4;
+ 	e->cookie = f->cookie;
+ 	e->egress_dev = egress_dev;
+ 	e->smac_slot = smac_slot;

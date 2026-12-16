@@ -252,6 +252,7 @@ jobs:
           test -f target/linux/airoha/patches-6.18/951-03-netfilter-fix-bridge-pppoe-vlan-flow-offload.patch
           test -f target/linux/airoha/patches-6.18/951-04-netfilter-flowtable-bridge-encap-push-and-pppoe-vlan.patch
           test -f target/linux/airoha/patches-6.18/984-net-airoha-prevent-qdma-rx-ring-overconsumption-and-stall.patch
+          test -f target/linux/airoha/patches-6.18/997-05-net-airoha-offload-bridge-flowtable-to-native-l2b.patch
           ls -la target/linux/airoha/patches-6.18/951-*.patch target/linux/airoha/patches-6.18/98[0-9]-*.patch
 
       - name: Fast gate — verify kernel patches apply cleanly
@@ -291,12 +292,14 @@ jobs:
           echo "=== RX_DSCP_NUM (expect 1/6 -> 256) ==="
           grep -n -A6 'define RX_DSCP_NUM' "$ETH/airoha_eth.h"
 
-          echo "=== Bridge PPPoE/VLAN offload (951-03/951-04) ==="
+          echo "=== Bridge PPPoE/VLAN offload (951-03/951-04/997-05) ==="
           grep -n 'nft_flow_offload_bridge_thoff' "$NF/nft_flow_offload.c"
           grep -n 'nft_bridge_real_dev' "$NF/nf_flow_table_path.c"
           grep -n 'skb_vlan_tag_get_id' "$NF/nf_flow_table_path.c"
           grep -n 'nf_flow_pppoe_push' "$NF/nf_flow_table_ip.c"
           grep -n 'nf_flow_encap_push' "$NF/nf_flow_table_ip.c"
+          grep -n 'FLOW_TYPE_L2_PROXY' "$ETH/airoha_eth.h"
+          grep -n 'airoha_ppe_foe_l2_proxy_commit_entry' "$ETH/airoha_ppe.c"
           echo "OK: bridge PPPoE/VLAN offload assertions passed"
 
       - name: Restore cached toolchain and rust/host stamps
