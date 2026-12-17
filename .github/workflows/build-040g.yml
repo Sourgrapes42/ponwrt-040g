@@ -305,7 +305,7 @@ jobs:
           grep -n 'nf_flow_pppoe_push' "$NF/nf_flow_table_ip.c"
           grep -n 'nf_flow_encap_push' "$NF/nf_flow_table_ip.c"
           grep -n 'nf_flow_tuple_matches_dev' "$NF/nf_flow_table_core.c"
-          grep -n -A5 'if (cmd == FLOW_BLOCK_UNBIND)' "$NF/nf_flow_table_offload.c" | grep -q 'nf_flow_table_gc_cleanup(flowtable, dev);'
+          grep -n -A8 'if (cmd == FLOW_BLOCK_UNBIND)' "$NF/nf_flow_table_offload.c" | grep -F 'nf_flow_table_gc_cleanup(flowtable, dev);'
           grep -n 'FLOW_TYPE_L2_PROXY' "$ETH/airoha_eth.h"
           grep -n 'ingress_ifindex' "$ETH/airoha_eth.h"
           grep -n 'airoha_ppe_foe_l2_proxy_commit_entry' "$ETH/airoha_ppe.c"
