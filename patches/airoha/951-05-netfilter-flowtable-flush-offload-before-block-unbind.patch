@@ -1,0 +1,107 @@
+From: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
+Subject: [PATCH] netfilter: flowtable: flush hardware flows before FLOW_BLOCK_UNBIND
+
+When a flowtable or device hook is torn down (e.g. nft delete table,
+fw4 reload, or firewall restart), nf_tables_commit() unregisters
+flowtable net hooks synchronously via nft_unregister_flowtable_ops() ->
+nf_flow_table_offload_setup(..., FLOW_BLOCK_UNBIND), which immediately
+deletes and frees every flow_block_cb from flowtable->flow_block.cb_list.
+
+However, nf_tables_flowtable_destroy() runs asynchronously after an RCU
+grace period via nf_flow_table_free(), queueing FLOW_CLS_DESTROY work
+against flowtable->flow_block.cb_list after it is already empty. As a
+result, FLOW_CLS_DESTROY clears IPS_HW_OFFLOAD_BIT on conntrack entries
+but never invokes driver block_cb callbacks (such as
+airoha_ppe_flow_offload_destroy()), leaving stale hardware entries bound
+forever until ageout (or indefinitely if active traffic refreshes them).
+
+Fix both the unbind ordering and cleanup helper:
+1. In nf_flow_table_offload_setup(), before handling FLOW_BLOCK_UNBIND,
+   synchronize_rcu() to drain in-flight packet-path flow_offload_add()
+   readers and call nf_flow_table_gc_cleanup(flowtable, dev) while the
+   flow_block callbacks are still attached.
+2. In nf_flow_table_do_cleanup() / nf_flow_table_gc_cleanup(), match
+   egress interfaces (out.ifidx / out.hw_ifidx on DIRECT xmit, ifidx on
+   NEIGH/XFRM, tc.iifidx on TC) in addition to iifidx, and flush
+   in-flight offload work before re-running GC and flushing del_wq so
+   flows marked NF_FLOW_PENDING are never skipped.
+
+Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
+---
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -767,6 +767,26 @@
+ }
+ EXPORT_SYMBOL_GPL(nf_flow_table_init);
+ 
++static bool nf_flow_tuple_matches_dev(const struct flow_offload_tuple *tuple,
++				      int ifindex)
++{
++	if (tuple->iifidx == ifindex)
++		return true;
++
++	switch (tuple->xmit_type) {
++	case FLOW_OFFLOAD_XMIT_DIRECT:
++		return tuple->out.ifidx == ifindex ||
++		       tuple->out.hw_ifidx == ifindex;
++	case FLOW_OFFLOAD_XMIT_NEIGH:
++	case FLOW_OFFLOAD_XMIT_XFRM:
++		return tuple->ifidx == ifindex;
++	case FLOW_OFFLOAD_XMIT_TC:
++		return tuple->tc.iifidx == ifindex;
++	default:
++		return false;
++	}
++}
++
+ static void nf_flow_table_do_cleanup(struct nf_flowtable *flow_table,
+ 				     struct flow_offload *flow, void *data)
+ {
+@@ -778,8 +798,10 @@
+ 	}
+ 
+ 	if (net_eq(nf_ct_net(flow->ct), dev_net(dev)) &&
+-	    (flow->tuplehash[0].tuple.iifidx == dev->ifindex ||
+-	     flow->tuplehash[1].tuple.iifidx == dev->ifindex))
++	    (nf_flow_tuple_matches_dev(&flow->tuplehash[0].tuple,
++				       dev->ifindex) ||
++	     nf_flow_tuple_matches_dev(&flow->tuplehash[1].tuple,
++				       dev->ifindex)))
+ 		flow_offload_teardown(flow);
+ }
+ 
+@@ -789,6 +811,8 @@
+ 	nf_flow_table_iterate(flowtable, nf_flow_table_do_cleanup, dev);
+ 	flush_delayed_work(&flowtable->gc_work);
+ 	nf_flow_table_offload_flush(flowtable);
++	nf_flow_table_gc_run(flowtable);
++	nf_flow_table_offload_flush_cleanup(flowtable);
+ }
+ 
+ void nf_flow_table_cleanup(struct net_device *dev)
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -2,6 +2,7 @@
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/netfilter.h>
++#include <linux/rcupdate.h>
+ #include <linux/rhashtable.h>
+ #include <linux/netdevice.h>
+ #include <linux/tc_act/tc_csum.h>
+@@ -1293,6 +1294,15 @@
+ 	if (!nf_flowtable_hw_offload(flowtable))
+ 		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
+ 
++	if (cmd == FLOW_BLOCK_UNBIND) {
++		/* Drain in-flight packet-path flow_offload_add() RCU readers
++		 * and tear down hardware flows before removing block_cb from
++		 * flowtable->flow_block.cb_list.
++		 */
++		synchronize_rcu();
++		nf_flow_table_gc_cleanup(flowtable, dev);
++	}
++
+ 	if (dev->netdev_ops->ndo_setup_tc)
+ 		err = nf_flow_table_offload_cmd(&bo, flowtable, dev, cmd,
+ 						&extack);

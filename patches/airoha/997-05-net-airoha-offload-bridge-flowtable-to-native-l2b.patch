@@ -32,6 +32,11 @@ Wire rule->is_bridge flows on AN7581 into ppe->l2_flows cleanly:
 3. Preserve the hardware-learned native L2B ingress key in
    airoha_ppe_foe_commit_entry(), verify learned MACs match skb before
    binding, and reuse existing L2_SUBFLOW nodes for the same hash slot.
+4. Track meta ingress_ifindex on FLOW_TYPE_L2_PROXY entries and also tear down
+   paired reverse-direction L2_PROXY entries (matching either ingress_ifindex
+   or the swapped {DMAC, SMAC} peer in ppe->l2_flows) in
+   airoha_ppe_remove_egress_flows(), preventing half-bound L2B deadlocks when
+   PON OMCI/O5 bearer updates invalidate only one direction's egress device.
 
 Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
 ---
@@ -45,18 +50,19 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  };
  
  struct airoha_flow_table_entry {
-@@ -562,6 +563,8 @@
+@@ -562,6 +563,9 @@
  	};
  
  	struct hlist_node l2_subflow_node; /* PPE L2 subflow entry */
 +	struct airoha_flow_table_entry *l2_parent; /* shared L2 template for proxy */
 +	u32 l2_refcnt;
++	int ingress_ifindex;
  	u32 hash;
  
  	struct airoha_foe_stats64 stats;
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -1069,7 +1069,20 @@
+@@ -1064,7 +1064,20 @@
  	struct airoha_npu *npu;
  	int err = 0;
  
@@ -78,7 +84,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	wmb();
  
  	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
-@@ -1131,17 +1144,29 @@
+@@ -1126,25 +1139,72 @@
  static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
  					     struct airoha_flow_table_entry *e)
  {
@@ -110,7 +116,62 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	smac_slot = e->smac_slot;
  	e->smac_slot = 0;
  	airoha_ppe_put_smac_id(ppe, smac_slot);
-@@ -1198,13 +1223,26 @@
+ }
+ 
++static bool
++airoha_ppe_l2_proxy_peer_uses_dev(struct airoha_ppe *ppe,
++				  const struct airoha_flow_table_entry *e,
++				  const struct airoha_gdm_dev *dev,
++				  int dev_ifindex)
++{
++	const struct airoha_foe_bridge *src = &e->data.bridge;
++	struct airoha_flow_table_entry *peer;
++	struct airoha_foe_bridge rev = {};
++	u8 smac[ETH_ALEN], dmac[ETH_ALEN];
++
++	if (e->type != FLOW_TYPE_L2_PROXY)
++		return false;
++
++	if (dev_ifindex && e->ingress_ifindex == dev_ifindex)
++		return true;
++
++	put_unaligned_be32(src->dest_mac_hi, dmac);
++	put_unaligned_be16(src->dest_mac_lo, dmac + 4);
++	put_unaligned_be16(src->src_mac_hi, smac);
++	put_unaligned_be32(src->src_mac_lo, smac + 2);
++
++	rev.dest_mac_hi = get_unaligned_be32(smac);
++	rev.dest_mac_lo = get_unaligned_be16(smac + 4);
++	rev.src_mac_hi = get_unaligned_be16(dmac);
++	rev.src_mac_lo = get_unaligned_be32(dmac + 2);
++
++	peer = rhashtable_lookup_fast(&ppe->l2_flows, &rev,
++				      airoha_l2_flow_table_params);
++
++	return peer && peer->egress_dev == dev;
++}
++
+ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
+ {
+ 	struct airoha_eth *eth = dev->eth;
++	struct net_device *netdev = netdev_from_priv(dev);
++	int dev_ifindex = netdev ? netdev->ifindex : 0;
+ 	struct airoha_flow_table_entry *e, *tmp;
+ 	struct rhashtable_iter iter;
+ 	LIST_HEAD(remove_list);
+@@ -1160,7 +1220,10 @@
+ 	while ((e = rhashtable_walk_next(&iter))) {
+ 		if (IS_ERR(e))
+ 			continue;
+-		if (e->egress_dev == dev)
++		if (list_empty(&e->gc_node) &&
++		    (e->egress_dev == dev ||
++		     airoha_ppe_l2_proxy_peer_uses_dev(eth->ppe, e, dev,
++						       dev_ifindex)))
+ 			list_add_tail(&e->gc_node, &remove_list);
+ 	}
+ 	rhashtable_walk_stop(&iter);
+@@ -1193,13 +1256,26 @@
  	if (!hwe_p)
  		return -EINVAL;
  
@@ -143,7 +204,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  
  	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
  	hwe.ib1 = (hwe.ib1 & mask) | (e->data.ib1 & ~mask);
-@@ -1303,6 +1341,17 @@
+@@ -1298,6 +1374,17 @@
  
  l2_lookup:
  	airoha_ppe_foe_set_bridge_addrs(&br, eth_hdr(skb));
@@ -161,7 +222,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	e = rhashtable_lookup_fast(&ppe->l2_flows, &br,
  				   airoha_l2_flow_table_params);
  	if (e)
-@@ -1331,12 +1380,102 @@
+@@ -1326,12 +1413,102 @@
  				       airoha_l2_flow_table_params);
  }
  
@@ -264,7 +325,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	if (type == PPE_PKT_TYPE_BRIDGE)
  		return airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
  
-@@ -1440,9 +1579,14 @@
+@@ -1435,9 +1612,14 @@
  static int airoha_ppe_entry_idle_time(struct airoha_ppe *ppe,
  				      struct airoha_flow_table_entry *e)
  {
@@ -281,15 +342,30 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  }
  
  static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
-@@ -1456,6 +1600,7 @@
+@@ -1449,9 +1631,11 @@
+ 	struct airoha_flow_data data = {};
+ 	struct net_device *odev = NULL;
  	struct flow_action_entry *act;
++	struct flow_match_meta meta;
  	u8 dsfield = 0, l4proto = 0, smac_slot = 0;
  	struct airoha_foe_entry hwe;
+-	int err, i, offload_type;
 +	bool bridge_l2b = false;
- 	int err, i, offload_type;
++	int err, i, offload_type, ingress_ifindex = 0;
  	u16 addr_type = 0;
  
-@@ -1508,10 +1653,20 @@
+ 	if (rhashtable_lookup(&eth->flow_table, &f->cookie,
+@@ -1461,6 +1645,9 @@
+ 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
+ 		return -EOPNOTSUPP;
+ 
++	flow_rule_match_meta(rule, &meta);
++	ingress_ifindex = meta.key->ingress_ifindex;
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+ 		struct flow_match_control match;
+ 
+@@ -1503,10 +1690,20 @@
  		}
  		break;
  	case FLOW_DISSECTOR_KEY_IPV4_ADDRS:
@@ -312,7 +388,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		break;
  	default:
  		return -EOPNOTSUPP;
-@@ -1520,11 +1675,13 @@
+@@ -1515,11 +1712,13 @@
  	flow_action_for_each(i, act, &rule->action) {
  		switch (act->id) {
  		case FLOW_ACTION_MANGLE:
@@ -327,7 +403,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  			break;
  		case FLOW_ACTION_REDIRECT:
  			odev = act->dev;
-@@ -1544,6 +1701,10 @@
+@@ -1539,6 +1738,10 @@
  		case FLOW_ACTION_VLAN_POP:
  			break;
  		case FLOW_ACTION_PPPOE_PUSH:
@@ -338,7 +414,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  			if (data.pppoe.num == 1 || data.vlan.num == 2)
  				return -EOPNOTSUPP;
  
-@@ -1560,7 +1721,8 @@
+@@ -1555,7 +1758,8 @@
  		return -EINVAL;
  
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
@@ -348,7 +424,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  					   &egress_dev, rule->is_bridge,
  					   &smac_slot);
  	if (err) {
-@@ -1575,6 +1737,9 @@
+@@ -1570,6 +1774,9 @@
  	if (rule->is_bridge || offload_type == PPE_PKT_TYPE_BRIDGE)
  		hwe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
  
@@ -358,7 +434,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
  		struct flow_match_ports ports;
  
-@@ -1645,6 +1810,7 @@
+@@ -1640,6 +1847,7 @@
  			goto put_smac;
  	}
  
@@ -366,11 +442,14 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	e = kzalloc(sizeof(*e), GFP_KERNEL);
  	if (!e) {
  		err = -ENOMEM;
-@@ -1652,6 +1818,7 @@
+@@ -1647,8 +1855,10 @@
  	}
  
  	INIT_LIST_HEAD(&e->gc_node);
 +	e->type = bridge_l2b ? FLOW_TYPE_L2_PROXY : FLOW_TYPE_L4;
  	e->cookie = f->cookie;
  	e->egress_dev = egress_dev;
++	e->ingress_ifindex = ingress_ifindex;
  	e->smac_slot = smac_slot;
+ 	smac_slot = 0;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
