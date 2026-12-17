@@ -227,6 +227,7 @@ jobs:
             CONFIG_PACKAGE_luci-app-pon
             CONFIG_PACKAGE_luci-app-airoha-npu
             CONFIG_PACKAGE_luci-app-vantage
+            CONFIG_DROPBEAR_ED25519
           )
           for sym in "${REQUIRED_SYMS[@]}"; do
             if ! grep -qx "${sym}=y" .config; then
@@ -238,7 +239,11 @@ jobs:
             echo "FAIL: kmod-br-netfilter must NOT be enabled" >&2
             exit 1
           fi
-          echo "OK: all required .config symbols verified (zero br_netfilter)"
+          if grep -qx 'CONFIG_DROPBEAR_ECDSA=y' .config; then
+            echo "FAIL: CONFIG_DROPBEAR_ECDSA must NOT be enabled (CVE-2026-146431)" >&2
+            exit 1
+          fi
+          echo "OK: all required .config symbols verified (zero br_netfilter, zero Dropbear ECDSA)"
           test -x package/base-files/files/usr/sbin/ponwrt-bridge-pppoe-offload
           test -x package/base-files/files/etc/uci-defaults/95-ponwrt-040g-offload
           test -x package/base-files/files/etc/hotplug.d/iface/25-ponwrt-bridge-pppoe
