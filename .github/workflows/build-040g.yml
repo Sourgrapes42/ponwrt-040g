@@ -308,11 +308,19 @@ jobs:
           grep -n 'nf_flow_pppoe_push' "$NF/nf_flow_table_ip.c"
           grep -n 'nf_flow_encap_push' "$NF/nf_flow_table_ip.c"
           grep -n 'nf_flow_tuple_matches_dev' "$NF/nf_flow_table_core.c"
+          grep -n -A6 'void nf_flow_table_gc_cleanup' "$NF/nf_flow_table_core.c" | grep -F 'synchronize_rcu();'
+          grep -n 'nf_flow_offload_is_dying' "$NF/nf_flow_table_offload.c"
           grep -n -A8 'if (cmd == FLOW_BLOCK_UNBIND)' "$NF/nf_flow_table_offload.c" | grep -F 'nf_flow_table_gc_cleanup(flowtable, dev);'
           grep -n 'FLOW_TYPE_L2_PROXY' "$ETH/airoha_eth.h"
           grep -n 'ingress_ifindex' "$ETH/airoha_eth.h"
           grep -n 'airoha_ppe_foe_l2_proxy_commit_entry' "$ETH/airoha_ppe.c"
           grep -n 'airoha_ppe_l2_proxy_peer_uses_dev' "$ETH/airoha_ppe.c"
+          grep -n 'airoha_ppe_dump_l2_flows' "$ETH/airoha_ppe.c"
+          grep -n 'airoha_ppe_debugfs_l2_flows_fops' "$ETH/airoha_ppe_debugfs.c"
+          if grep -n 'rhashtable_lookup(' "$ETH/airoha_ppe.c"; then
+            echo "FAIL: raw rhashtable_lookup() still present in airoha_ppe.c" >&2
+            exit 1
+          fi
           echo "OK: bridge PPPoE/VLAN offload assertions passed"
 
       - name: Restore cached toolchain and rust/host stamps
