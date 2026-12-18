@@ -125,7 +125,7 @@ jobs:
             "https://github.com/Sourgrapes42/openwrt-pon-drivers.git" \
             "$PON_DRIVERS_REF"
 
-      - name: Fetch custom LuCI packages (vantage, socat, device-gateway, airoha-npu)
+      - name: Fetch custom LuCI packages (vantage, socat, device-gateway, airoha-npu, pon-status)
         run: |
           mkdir -p ponwrt/package/custom _custom_src
           git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git _custom_src/vantage
@@ -140,6 +140,8 @@ jobs:
           git clone --depth 1 https://github.com/rchen14b/luci-app-airoha-npu.git ponwrt/package/custom/luci-app-airoha-npu
           rm -rf ponwrt/package/custom/luci-app-airoha-npu/.git ponwrt/package/custom/luci-app-airoha-npu/luci-app-airoha-npu
           chmod +x ponwrt/package/custom/luci-app-airoha-npu/root/usr/libexec/rpcd/* || true
+          git clone --depth 1 https://github.com/zanbzx/OpenWrt_ONU_CONFIG.git _custom_src/onu
+          cp -a _custom_src/onu/luci-app-pon-status ponwrt/package/custom/luci-app-pon-status
           rm -rf ponwrt/package/custom/luci-app-device-gateway/.git _custom_src
           ls -la ponwrt/package/custom/
 
@@ -225,6 +227,7 @@ jobs:
             CONFIG_PACKAGE_kmod-nf-flow
             CONFIG_PACKAGE_conntrack
             CONFIG_PACKAGE_luci-app-pon
+            CONFIG_PACKAGE_luci-app-pon-status
             CONFIG_PACKAGE_luci-app-airoha-npu
             CONFIG_PACKAGE_luci-app-vantage
             CONFIG_DROPBEAR_ED25519
