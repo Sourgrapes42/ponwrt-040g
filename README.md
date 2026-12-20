@@ -44,6 +44,7 @@ The build compiles [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt)
 - The migrated overlay branch `migrate/ponwrt-22ef18f` targets fork `master` at `22ef18f937` (Linux `6.18.67`); the workflow default `ponwrt_ref` is pinned to that commit for reproducibility.
 - The legacy fork branch `040g` remains at `f6977f2` (Linux `6.18.60`); the old overlay state is preserved on branch `feat/bridge-pppoe-offload-clean`.
 - Both GitHub Actions and the local checkout default to the new base. Override `ponwrt_ref` in the workflow to test a newer fork commit/master.
+- Full itemized migration/conflict notes: [`docs/MIGRATION_22ef18f.md`](docs/MIGRATION_22ef18f.md).
 
 To move to a newer fork `master`:
 
