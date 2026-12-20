@@ -3,10 +3,15 @@ name: Build Nokia XG-040G-MD (PonWrt)
 on:
   workflow_dispatch:
     inputs:
-      ponwrt_ref:
-        description: "Upstream pbs05/ponwrt commit SHA or branch"
+      ponwrt_repo:
+        description: "PonWrt source repository (defaults to the Sourgrapes42/ponwrt fork)"
         required: true
-        default: "f6977f2947eb355b106470354feae3d14868fbdd"
+        default: "https://github.com/Sourgrapes42/ponwrt.git"
+        type: string
+      ponwrt_ref:
+        description: "Sourgrapes42/ponwrt branch or commit (default: 040g, based on upstream f6977f2)"
+        required: true
+        default: "040g"
         type: string
       pon_drivers_ref:
         description: "Sourgrapes42/openwrt-pon-drivers branch or commit"
@@ -76,13 +81,23 @@ jobs:
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
 
-      - name: Checkout upstream pbs05/ponwrt
+      - name: Checkout PonWrt source (Sourgrapes42/ponwrt fork)
+        id: checkout-ponwrt
+        env:
+          PONWRT_REPO: ${{ inputs.ponwrt_repo }}
+          PONWRT_REF: ${{ inputs.ponwrt_ref }}
         run: |
+          if [[ ! "$PONWRT_REPO" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$ ]]; then
+            echo "ERROR: invalid ponwrt_repo URL: $PONWRT_REPO" >&2
+            exit 1
+          fi
           mkdir -p ponwrt
           git -C ponwrt init
-          git -C ponwrt remote add origin https://github.com/pbs05/ponwrt.git
-          git -C ponwrt fetch --depth 1 origin "${{ inputs.ponwrt_ref }}"
+          git -C ponwrt remote add origin "$PONWRT_REPO"
+          git -C ponwrt fetch --depth 1 origin "$PONWRT_REF"
           git -C ponwrt checkout FETCH_HEAD
+          PONWRT_SHA="$(git -C ponwrt rev-parse HEAD)"
+          echo "ponwrt_sha=${PONWRT_SHA}" >> "$GITHUB_OUTPUT"
           git -C ponwrt log -1 --oneline
 
       - name: Apply XG-040G-MD overlay
@@ -114,9 +129,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ponwrt/dl
-          key: ponwrt-040g-dl-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
+          key: ponwrt-040g-dl-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
           restore-keys: |
-            ponwrt-040g-dl-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-dl-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-
             ponwrt-040g-dl-
 
       - name: Cache ccache
@@ -124,9 +139,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ponwrt/.ccache
-          key: ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/patches/**', 'overlay/configs/**') }}
+          key: ponwrt-040g-ccache-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ hashFiles('overlay/patches/**', 'overlay/configs/**') }}
           restore-keys: |
-            ponwrt-040g-ccache-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-ccache-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-
             ponwrt-040g-ccache-
 
       - name: Cache host tools and cross-toolchain
@@ -137,9 +152,9 @@ jobs:
           path: |
             ponwrt/staging_dir/host
             ponwrt/staging_dir/toolchain-*
-          key: ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
+          key: ponwrt-040g-toolchain-v1-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ hashFiles('overlay/configs/xg040g-md-clean.config') }}
           restore-keys: |
-            ponwrt-040g-toolchain-v1-${{ inputs.ponwrt_ref }}-
+            ponwrt-040g-toolchain-v1-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-
 
       - name: Update and install feeds
         working-directory: ponwrt
@@ -165,7 +180,7 @@ jobs:
             ponwrt/staging_dir/target-*/host
             ponwrt/staging_dir/hostpkg/stamp/.rust_installed
             ponwrt/.rust-host-stamps
-          key: ponwrt-040g-rust-host-v1-${{ inputs.ponwrt_ref }}-${{ steps.feed-hashes.outputs.rust_hash }}
+          key: ponwrt-040g-rust-host-v1-${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}-${{ steps.feed-hashes.outputs.rust_hash }}
 
       - name: Configure single-target XG-040G-MD
         working-directory: ponwrt
@@ -292,10 +307,12 @@ jobs:
         if: ${{ !inputs.patches_only && inputs.create_release && inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          PONWRT_REPO: ${{ inputs.ponwrt_repo }}
+          PONWRT_SHA: ${{ steps.checkout-ponwrt.outputs.ponwrt_sha }}
         run: |
           gh release create "${{ inputs.release_tag }}" out/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Nokia XG-040G-MD PonWrt ${{ inputs.release_tag }}" \
-            --notes "Built from pbs05/ponwrt @ \`${{ inputs.ponwrt_ref }}\` and Sourgrapes42/openwrt-pon-drivers @ \`${{ inputs.pon_drivers_ref }}\`." \
+            --notes "Built from ${PONWRT_REPO} @ \`${PONWRT_SHA}\` and Sourgrapes42/openwrt-pon-drivers @ \`${{ inputs.pon_drivers_ref }}\`." \
             --prerelease

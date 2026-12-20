@@ -1,10 +1,10 @@
 # ponwrt-040g
 
-Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHub Actions builder for **Nokia XG-040G-MD (Airoha AN7581 UBI)**.
+Fork-based [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt) overlay and GitHub Actions builder for **Nokia XG-040G-MD (Airoha AN7581 UBI)**. The fork mirrors upstream [pbs05/ponwrt](https://github.com/pbs05/ponwrt) on `master`; builds compile the fork's validated `040g` branch.
 
 ## Design Highlights
 
-- **Base**: Pinned [pbs05/ponwrt](https://github.com/pbs05/ponwrt) (Linux `6.18.60`, native `675-01~14` + `firewall4` bridge flowtable, upstream `182` RX ring growth, `708` bridge FDB roaming flow teardown, `930` native L2B layout).
+- **Base**: [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt) `040g` branch, currently pinned to upstream `pbs05/ponwrt` `f6977f2` (Linux `6.18.60`, native `675-01~14` + `firewall4` bridge flowtable, upstream `182` RX ring growth, `708` bridge FDB roaming flow teardown, `930` native L2B layout).
 - **Bridged PPPoE hardware offload**: `kmod-br-netfilter` + `kmod-nf-conntrack-bridge` + mainline sysctl
   `net.bridge.bridge-nf-filter-pppoe-tagged=1` (shipped as `/etc/sysctl.d/13-pppoe-offload.conf`).
   Without the sysctl, PPPoE-session frames (`0x8864`) never reach `nf_conntrack_bridge`, no bridge flow is
@@ -31,10 +31,32 @@ Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHu
     - `997-03`: Bridge L2 cache-miss fallback with ingress VLAN context and local-packet guard (RCU-safe `pon_select_flow`).
     - `997-04`: Gracefully tolerate unsupported NPU flow-stats setup when `CONFIG_NET_AIROHA_FLOW_STATS=y` is enabled.
 
+## Source repository & upstream sync
+
+The build compiles [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt), not `pbs05/ponwrt` directly:
+
+- Fork `master` mirrors upstream `pbs05/ponwrt` and is kept in sync.
+- Fork branch `040g` is the validated build base (currently `f6977f2`, Linux `6.18.60`); the overlay patches target this base.
+- The GitHub Actions workflow defaults to `https://github.com/Sourgrapes42/ponwrt.git` + `040g`. Push custom fixes to `040g`, or select another fork branch/commit in `ponwrt_ref`, and the next build picks them up.
+
+The fork's `master` has moved ahead of `040g` (Linux `6.18.67` plus patches overlapping the overlay). Do not build `master` until the overlay has been rebased. To sync and rebase the build branch:
+
+```sh
+# Sync fork master with upstream (GitHub UI "Sync fork" or:)
+gh repo sync Sourgrapes42/ponwrt --source pbs05/ponwrt --branch master
+
+# Merge upstream into the validated build branch and resolve overlay conflicts
+git -C ponwrt fetch upstream
+git -C ponwrt switch 040g
+git -C ponwrt merge upstream/master
+git -C ponwrt push origin 040g
+```
+
 ## Usage
 
 Trigger **Actions → Build Nokia XG-040G-MD (PonWrt)** (`workflow_dispatch`):
 
+- Source defaults to `https://github.com/Sourgrapes42/ponwrt.git` at `040g`; override `ponwrt_ref` (and optionally `ponwrt_repo`) to build another fork branch or commit.
 - Set `patches_only: true` for a fast (~2–3 min) kernel patch application gate (`make target/linux/prepare V=s`).
 - Set `patches_only: false` for a full single-target `nokia_xg-040g-md-ubi` firmware build producing `sysupgrade.itb`, `initramfs-recovery.itb`, and `sha256sums`.
 - **CI Build Acceleration** (`use_toolchain_cache: true`, enabled by default): caches `dl/`, `.ccache` (`2G`), compiled host tools & cross-toolchain (`staging_dir/host` + `staging_dir/toolchain-*`), and compiled `rust/host` (`staging_dir/target-*/host` + stamps, keyed on `feeds/packages/lang/rust`). Kernel & target packages are never cached as staging trees so patch/DTS edits always rebuild cleanly.
