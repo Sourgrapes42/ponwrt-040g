@@ -2,7 +2,7 @@
 
 > **代码基线**：`ponwrt-040g` 分支 `migrate/ponwrt-22ef18f`（源码 `Sourgrapes42/ponwrt` `master` @ `22ef18f937`，基于 upstream `pbs05/ponwrt`，Linux `6.18.67`；驱动 `Sourgrapes42/openwrt-pon-drivers` @ `040g-mbi-fix-v3`；旧固定基线 `f6977f2` / 旧 overlay 分支 `feat/bridge-pppoe-offload-clean`）  
 > **迁移对照**：[`docs/MIGRATION_22ef18f.md`](MIGRATION_22ef18f.md)
-> **最新构建**：GitHub Actions Run [`50323497417`](https://github.com/Sourgrapes42/ponwrt-040g/actions/runs/50323497417)  
+> **最新构建**：GitHub Actions Run [`50589362032`](https://github.com/Sourgrapes42/ponwrt-040g/actions/runs/50589362032)（`migrate/ponwrt-22ef18f` @ `f33df78`，base `22ef18f937`，driver `040g-mbi-fix-v3`；旧基线构建为 Run [`50323497417`](https://github.com/Sourgrapes42/ponwrt-040g/actions/runs/50323497417)）  
 > **当前已验证能力**：
 > - `lan1 ↔ pon0.10` 桥接 PPPoE 透传走 AN7581 原生双向 `BND L2B` 硬件转发（实测 **2298 Mbps / 0% CPU `sirq`**）；
 > - 桥接 IPv4 与 IPv6 在硬件 L2B 与 Netfilter `table bridge fw4` fastpath 均已接通；

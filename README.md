@@ -82,6 +82,7 @@ Trigger **Actions → Build Nokia XG-040G-MD (PonWrt)** (`workflow_dispatch`):
 - Source defaults to `https://github.com/Sourgrapes42/ponwrt.git` at `22ef18f93797d21144bf9d47aac69e314372ee30`; override `ponwrt_ref` (and optionally `ponwrt_repo`) to build another fork branch or commit. Driver defaults to `040g-mbi-fix-v3`.
 - Set `patches_only: true` for a fast kernel patch application & assertion gate (`make target/linux/prepare V=s`).
 - Set `patches_only: false` for a full single-target `nokia_xg-040g-md-ubi` firmware build producing `sysupgrade.itb`, `initramfs-recovery.itb`, and `sha256sums`.
+- Migration validation: patch gate run [`50588012918`](https://github.com/Sourgrapes42/ponwrt-040g/actions/runs/50588012918) and full build run [`50589362032`](https://github.com/Sourgrapes42/ponwrt-040g/actions/runs/50589362032) (artifact `ponwrt-xg040g-md-26`) both succeeded.
 
 ## Safety & Privacy
 

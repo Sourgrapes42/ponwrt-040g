@@ -83,9 +83,16 @@
   - `Fast gate — verify kernel patches apply cleanly`：`make target/linux/prepare V=s` 成功（上游全补丁栈 + overlay 14 个补丁，无失败）；
   - `Verify patched QDMA RX & bridge PPPoE offload paths`：QDMA RX 有界循环、`RX_DSCP_NUM`、`951-03/04/05`、`999-08`、`999-06`、`FLOW_TYPE_L2_PROXY`、`smac_table`、无裸 `rhashtable_lookup(` 等断言全部通过。
 
-### 4.3 未做的验证
+### 4.3 全量固件构建
 
-- 未完成全量固件编译（`patches_only=false`）与真机刷写；`999-06/999-08` 的 PPPoE/VLAN、L2B、SMAC 槽生命周期仍需硬件回归。
+- 运行：[`50589362032`](https://github.com/Sourgrapes42/ponwrt-040g/actions/runs/50589362032)（`workflow_dispatch`，`patches_only=false`，ref `migrate/ponwrt-22ef18f`，代码提交 `f33df78`；默认 `ponwrt_ref=22ef18f937...`、`pon_drivers_ref=040g-mbi-fix-v3`）。
+- 状态：**成功**，耗时约 169 分钟（含全新工具链/包构建）；`Build firmware`、`Collect artifacts and checksums`、`Upload firmware artifacts` 全部成功。
+- 产物：GitHub Actions artifact **`ponwrt-xg040g-md-26`**（29,238,676 字节），含 `sysupgrade.itb`、`initramfs-recovery.itb`、`sha256sums` 等。
+- 说明：后续提交 `cd32c9c` 与本文件更新仅改文档，不改变任何构建输入；代码内容与 `f33df78` 一致。
+
+### 4.4 未做的验证
+
+- 未做真机刷写/实机回归；`999-06/999-08` 的 PPPoE/VLAN、L2B、SMAC 槽生命周期仍需硬件验证。
 - 上游 `947`（SDK 阈值）与旧 `988`（工厂阈值）的吞吐/丢包 A/B 对比未做。
 - 上游 `#140` 共享补丁在 040G（16K SRAM、无 WiFi）上的行为未做真机长跑。
 
