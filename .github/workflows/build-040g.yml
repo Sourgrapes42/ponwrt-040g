@@ -3,10 +3,15 @@ name: Build Nokia XG-040G-MD (PonWrt)
 on:
   workflow_dispatch:
     inputs:
-      ponwrt_ref:
-        description: "Upstream pbs05/ponwrt commit SHA or branch"
+      ponwrt_repo:
+        description: "PonWrt source repository (defaults to the Sourgrapes42/ponwrt fork)"
         required: true
-        default: "f6977f2947eb355b106470354feae3d14868fbdd"
+        default: "https://github.com/Sourgrapes42/ponwrt.git"
+        type: string
+      ponwrt_ref:
+        description: "Sourgrapes42/ponwrt branch or commit (default: 040g, based on upstream f6977f2)"
+        required: true
+        default: "040g"
         type: string
       pon_drivers_ref:
         description: "Sourgrapes42/openwrt-pon-drivers branch or commit"
@@ -52,11 +57,16 @@ jobs:
     steps:
       - name: Validate workflow inputs
         env:
+          PONWRT_REPO: ${{ inputs.ponwrt_repo }}
           PONWRT_REF: ${{ inputs.ponwrt_ref }}
           PON_DRIVERS_REF: ${{ inputs.pon_drivers_ref }}
           CREATE_RELEASE: ${{ inputs.create_release }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          if [[ ! "$PONWRT_REPO" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$ ]]; then
+            echo "ERROR: invalid ponwrt_repo URL: $PONWRT_REPO" >&2
+            exit 1
+          fi
           for v in "$PONWRT_REF" "$PON_DRIVERS_REF"; do
             if [[ ! "$v" =~ ^[A-Za-z0-9._/-]+$ ]]; then
               echo "ERROR: invalid ref characters: $v" >&2
@@ -102,14 +112,15 @@ jobs:
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
 
-      - name: Checkout upstream pbs05/ponwrt
+      - name: Checkout PonWrt source (Sourgrapes42/ponwrt fork)
         id: checkout-ponwrt
         env:
+          PONWRT_REPO: ${{ inputs.ponwrt_repo }}
           PONWRT_REF: ${{ inputs.ponwrt_ref }}
         run: |
           mkdir -p ponwrt
           git -C ponwrt init
-          git -C ponwrt remote add origin https://github.com/pbs05/ponwrt.git
+          git -C ponwrt remote add origin "$PONWRT_REPO"
           git -C ponwrt fetch --depth 1 origin "$PONWRT_REF"
           git -C ponwrt checkout FETCH_HEAD
           PONWRT_SHA="$(git -C ponwrt rev-parse HEAD)"
@@ -429,6 +440,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          PONWRT_REPO: ${{ inputs.ponwrt_repo }}
           PONWRT_SHA: ${{ needs.build.outputs.ponwrt_sha }}
           PON_DRIVERS_REF: ${{ inputs.pon_drivers_ref }}
         run: |
@@ -436,5 +448,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Nokia XG-040G-MD PonWrt ${RELEASE_TAG}" \
-            --notes "Built from pbs05/ponwrt @ \`${PONWRT_SHA}\` and Sourgrapes42/openwrt-pon-drivers @ \`${PON_DRIVERS_REF}\`." \
+            --notes "Built from ${PONWRT_REPO} @ \`${PONWRT_SHA}\` and Sourgrapes42/openwrt-pon-drivers @ \`${PON_DRIVERS_REF}\`." \
             --prerelease

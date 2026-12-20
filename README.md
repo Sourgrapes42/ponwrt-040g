@@ -1,10 +1,10 @@
 # ponwrt-040g
 
-Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHub Actions builder for **Nokia XG-040G-MD (Airoha AN7581 UBI)**.
+Fork-based [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt) overlay and GitHub Actions builder for **Nokia XG-040G-MD (Airoha AN7581 UBI)**. The fork mirrors upstream [pbs05/ponwrt](https://github.com/pbs05/ponwrt) on `master`; builds compile the fork's validated `040g` branch.
 
 ## Design Highlights
 
-- **Base**: Pinned [pbs05/ponwrt](https://github.com/pbs05/ponwrt) (Linux `6.18.60`, native `675-01~14` + `firewall4` bridge flowtable, upstream `182` RX ring growth, `708` bridge FDB roaming flow teardown, `925` PON PPE bearer metadata, `930` native L2B layout).
+- **Base**: [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt) `040g` branch, currently pinned to upstream `pbs05/ponwrt` `f6977f2` (Linux `6.18.60`, native `675-01~14` + `firewall4` bridge flowtable, upstream `182` RX ring growth, `708` bridge FDB roaming flow teardown, `925` PON PPE bearer metadata, `930` native L2B layout).
 - **Zero-`br_netfilter` Bridged VLAN & PPPoE Hardware Offload**:
   - Uses native `nf_conntrack_bridge` (`675-02`) + `table bridge fw4` (`flowtable fb`) + `951-01~03` (no `kmod-br-netfilter`, no legacy `ip_tables`).
   - `951-03` fixes the two `675-09/11` gaps for bridged PPPoE (computes TCP `thoff` directly on `NFPROTO_BRIDGE`, masks 12-bit VID for non-zero 802.1p PCP, parses inline VLAN+PPPoE sequentially) and supports **both** VLAN-aware bridges (physical `pon0` + `lan1`) and VLAN subinterface bridge ports (`br-wan = { lan1, pon0.10 }`).
@@ -31,6 +31,27 @@ Upstream-first [pbs05/ponwrt](https://github.com/pbs05/ponwrt) overlay and GitHu
     - `997-02`: Dynamic PPE UPDMEM SMAC slot allocation for routed IPv6 flows (bridged IPv6 uses `smac_id = 0xf` at zero slot cost).
     - `997-04`: Gracefully tolerate unsupported NPU flow-stats setup when `CONFIG_NET_AIROHA_FLOW_STATS=y` is enabled.
 
+## Source repository & upstream sync
+
+The build compiles [Sourgrapes42/ponwrt](https://github.com/Sourgrapes42/ponwrt), not `pbs05/ponwrt` directly:
+
+- Fork `master` mirrors upstream `pbs05/ponwrt` and is kept in sync.
+- Fork branch `040g` is the validated build base (currently `f6977f2`, Linux `6.18.60`); the overlay patches target this base.
+- Both GitHub Actions and the local checkout default to the fork. Push custom fixes to `040g` (or select another branch/commit in `ponwrt_ref`) and the next build picks them up.
+
+The fork's `master` has moved ahead of `040g` (Linux `6.18.67` plus patches overlapping the overlay). Do not build `master` until the overlay has been rebased. To sync and rebase the build branch:
+
+```sh
+# Sync fork master with upstream (GitHub UI "Sync fork" or:)
+gh repo sync Sourgrapes42/ponwrt --source pbs05/ponwrt --branch master
+
+# Merge upstream into the validated build branch and resolve overlay conflicts
+git -C ponwrt fetch upstream
+git -C ponwrt switch 040g
+git -C ponwrt merge upstream/master
+git -C ponwrt push origin 040g
+```
+
 ## Local Docker build
 
 Use Docker Compose on an x86-64 Linux host with `ponwrt`, `ponwrt-040g` and `openwrt-pon-drivers` checked out side by side. Run these commands from `ponwrt-040g`. The Ubuntu 24.04 container runs as UID 1000 and needs write access to `out/local`.
@@ -44,7 +65,7 @@ docker compose run --rm builder firmware
 
 Each command can run independently once the image exists. `check` tests the local driver and checks host tools inside the container. `patches` also resolves the target configuration and prepares the patched kernel. `firmware` includes both stages and builds the recovery and sysupgrade images. It writes a new `out/local/firmware-*` directory with the images, build metadata and `sha256sums`. The default is eight build jobs. Use `JOBS=4 docker compose run --rm builder firmware` to lower it.
 
-The three checkouts are mounted read-only. The base comes from `../ponwrt` at its current Git `HEAD`. The overlay and local driver include working tree edits. The local build skips the unused `video` feed to avoid its Qt5 Kconfig cycle. External feeds and the four extra LuCI packages are fetched on first use. The project volume keeps them, downloads, ccache and build directories for subsequent runs.
+The three checkouts are mounted read-only. The base comes from `../ponwrt` at its current Git `HEAD` (check out the fork's `040g` branch). The overlay and local driver include working tree edits. The local build skips the unused `video` feed to avoid its Qt5 Kconfig cycle. External feeds and the four extra LuCI packages are fetched on first use. The project volume keeps them, downloads, ccache and build directories for subsequent runs.
 
 Run `docker compose down --volumes` to discard this project's build tree and caches, including any generated package signing keys. Exported files in `out/local` stay on disk. To also remove the builder image, use `docker image rm ponwrt-040g-builder:24.04`. The Ubuntu base image and Docker's shared build cache may remain.
 
@@ -52,6 +73,7 @@ Run `docker compose down --volumes` to discard this project's build tree and cac
 
 Trigger **Actions → Build Nokia XG-040G-MD (PonWrt)** (`workflow_dispatch`):
 
+- Source defaults to `https://github.com/Sourgrapes42/ponwrt.git` at `040g`; override `ponwrt_ref` (and optionally `ponwrt_repo`) to build another fork branch or commit.
 - Set `patches_only: true` for a fast (~2–3 min) kernel patch application & assertion gate (`make target/linux/prepare V=s`).
 - Set `patches_only: false` for a full single-target `nokia_xg-040g-md-ubi` firmware build producing `sysupgrade.itb`, `initramfs-recovery.itb`, and `sha256sums`.
 
