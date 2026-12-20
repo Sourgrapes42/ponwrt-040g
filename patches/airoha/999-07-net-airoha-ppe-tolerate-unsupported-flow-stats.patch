@@ -11,7 +11,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -800,6 +800,9 @@ static void airoha_ppe_foe_flow_stat_ent
+@@ -833,6 +833,9 @@ static void airoha_ppe_foe_flow_stat_entry_reset(struct airoha_ppe *ppe,
  						 struct airoha_npu *npu,
  						 int index)
  {
@@ -21,8 +21,8 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	memset_io(&npu->stats[index], 0, sizeof(*npu->stats));
  	memset(&ppe->foe_stats[index], 0, sizeof(*ppe->foe_stats));
  }
-@@ -890,6 +893,13 @@ static void airoha_ppe_foe_flow_stats_up
- 	if (airoha_is_7581(ppe->eth) && type == PPE_PKT_TYPE_BRIDGE)
+@@ -865,6 +868,13 @@ static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+ 	    (type == PPE_PKT_TYPE_BRIDGE || type >= PPE_PKT_TYPE_IPV6_ROUTE_3T))
  		return;
  
 +	/* Flow accounting diverts every accelerated flow to CDM3 for the
@@ -35,7 +35,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
  	if (ppe_num_stats_entries < 0)
  		return;
-@@ -1920,7 +1930,7 @@ void airoha_ppe_foe_entry_get_stats(stru
+@@ -2566,7 +2576,7 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
  	rcu_read_lock();
  
  	npu = rcu_dereference(eth->npu);
@@ -44,8 +44,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		u64 packets = ppe->foe_stats[index].packets;
  		u64 bytes = ppe->foe_stats[index].bytes;
  		struct airoha_foe_stats npu_stats;
-@@ -2045,12 +2055,16 @@ static int airoha_ppe_offload_setup(stru
- 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+@@ -2948,12 +2958,16 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  	if (ppe_num_stats_entries > 0) {
  		err = npu->ops.ppe_init_stats(npu, ppe->foe_stats_dma,
  					      ppe_num_stats_entries);
@@ -63,4 +62,5 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 +	if (npu->stats)
 +		airoha_ppe_foe_flow_stats_reset(ppe, npu);
  
+ 	WRITE_ONCE(ppe->hw_initialized, true);
  	rcu_assign_pointer(eth->npu, npu);

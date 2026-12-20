@@ -42,7 +42,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  #include <net/gso.h>
  #include <net/ip.h>
  #include <net/ipv6.h>
-@@ -145,8 +148,8 @@
+@@ -145,8 +148,8 @@ static bool ip_has_options(unsigned int thoff)
  static void nf_flow_tuple_encap(struct sk_buff *skb,
  				struct flow_offload_tuple *tuple)
  {
@@ -53,7 +53,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	int i = 0;
  
  	if (skb_vlan_tag_present(skb)) {
-@@ -154,16 +157,30 @@
+@@ -154,16 +157,30 @@ static void nf_flow_tuple_encap(struct sk_buff *skb,
  		tuple->encap[i].proto = skb->vlan_proto;
  		i++;
  	}
@@ -94,7 +94,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		break;
  	}
  }
-@@ -278,29 +295,71 @@
+@@ -278,29 +295,71 @@ static unsigned int nf_flow_xmit_xfrm(struct sk_buff *skb,
  	return NF_STOLEN;
  }
  
@@ -183,7 +183,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		break;
  	}
  
-@@ -320,28 +379,125 @@
+@@ -320,28 +379,125 @@ static void nf_flow_encap_pop(struct sk_buff *skb,
  		}
  		switch (skb->protocol) {
  		case htons(ETH_P_8021Q):
@@ -316,7 +316,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  {
  	struct net_device *dev = xmit->outdev;
  	unsigned int hh_len = LL_RESERVED_SPACE(dev);
-@@ -349,13 +505,59 @@
+@@ -349,13 +505,59 @@ static unsigned int nf_flow_queue_xmit(struct net *net, struct sk_buff *skb,
  	if (unlikely(skb_headroom(skb) < hh_len && dev->header_ops)) {
  		skb = skb_expand_head(skb, hh_len);
  		if (!skb)
@@ -377,15 +377,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  
  	return NF_STOLEN;
  }
-@@ -411,6 +613,7 @@
- 
- 	nf_flow_encap_pop(skb, tuplehash);
- 	thoff -= ctx->offset;
-+	skb_set_transport_header(skb, thoff);
- 
- 	iph = ip_hdr(skb);
- 	nf_flow_nat_ip(flow, skb, thoff, dir, iph);
-@@ -497,6 +700,11 @@
+@@ -491,6 +693,11 @@ nf_flow_offload_ip_hook(void *priv, struct sk_buff *skb,
  			flow_offload_teardown(flow);
  			return NF_DROP;
  		}
@@ -397,15 +389,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		xmit.dest = tuplehash->tuple.out.h_dest;
  		xmit.source = tuplehash->tuple.out.h_source;
  		break;
-@@ -713,6 +921,7 @@
- 	flow_offload_refresh(flow_table, flow, false);
- 
- 	nf_flow_encap_pop(skb, tuplehash);
-+	skb_set_transport_header(skb, sizeof(*ip6h));
- 
- 	ip6h = ipv6_hdr(skb);
- 	nf_flow_nat_ipv6(flow, skb, dir, ip6h);
-@@ -813,6 +1022,11 @@
+@@ -801,6 +1008,11 @@ nf_flow_offload_ipv6_hook(void *priv, struct sk_buff *skb,
  			flow_offload_teardown(flow);
  			return NF_DROP;
  		}

@@ -8,7 +8,7 @@ fi
 
 PONWRT_DIR="$(cd "$1" && pwd)"
 PON_DRIVERS_REPO="${2:-https://github.com/Sourgrapes42/openwrt-pon-drivers.git}"
-PON_DRIVERS_REF="${3:-040g-mbi-fix}"
+PON_DRIVERS_REF="${3:-040g-mbi-fix-v3}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"

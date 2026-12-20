@@ -16,7 +16,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -576,6 +576,7 @@
+@@ -578,6 +578,7 @@ struct airoha_flow_table_entry {
  	 */
  	struct airoha_gdm_dev *egress_dev;
  	struct list_head gc_node;
@@ -24,17 +24,17 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  
  	/* Must be last --ends in a flexible-array member. */
  	struct airoha_foe_entry data;
-@@ -733,6 +734,9 @@
+@@ -723,6 +724,9 @@ struct airoha_gdm_port {
  #define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
  #define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
  
 +#define AIROHA_PPE_SMAC_NUM		15
 +#define AIROHA_PPE_SMAC_DYN_BASE	(AIROHA_MAX_NUM_GDM_PORTS + 1)
 +
- struct airoha_ppe {
- 	struct airoha_ppe_dev dev;
- 	struct airoha_eth *eth;
-@@ -748,6 +752,13 @@
+ enum airoha_ppe_slot_owner {
+ 	AIROHA_PPE_SLOT_OWNER_NONE,
+ 	AIROHA_PPE_SLOT_OWNER_NF,
+@@ -774,6 +778,13 @@ struct airoha_ppe {
  	struct airoha_foe_stats *foe_stats;
  	dma_addr_t foe_stats_dma;
  
@@ -46,11 +46,11 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +	} smac_table[AIROHA_PPE_SMAC_NUM];
 +
  	struct dentry *debugfs_dir;
+ 	bool hw_initialized;
  };
- 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -145,6 +145,8 @@ void airoha_ppe_set_xmit_frame_size(stru
+@@ -149,6 +149,8 @@ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev)
  			      __field_prep(FP_EGRESS_MTU_MASK(index), len));
  }
  
@@ -59,7 +59,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
  {
  	u32 sram_ppe_num_data_entries = PPE_SRAM_NUM_ENTRIES, sram_num_entries;
-@@ -232,6 +234,8 @@ static void airoha_ppe_hw_init(struct ai
+@@ -240,6 +242,8 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
  			airoha_ppe_set_xmit_frame_size(dev);
  		}
  	}
@@ -68,8 +68,8 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  }
  
  static void airoha_ppe_flow_mangle_eth(const struct flow_action_entry *act, void *eth)
-@@ -440,12 +444,154 @@ static int airoha_ppe_pon_select_flow(st
- 	return 0;
+@@ -476,12 +480,154 @@ airoha_ppe_resolve_bridge_port(struct net_device *netdev,
+ 	return slave_dev;
  }
  
 +static int airoha_ppe_write_upd_mem(struct airoha_eth *eth, u8 slot,
@@ -223,8 +223,8 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +					bool is_bridge, u8 *smac_slot)
  {
  	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
- 	u32 pon_tag = 0;
-@@ -584,6 +728,18 @@ static int airoha_ppe_foe_entry_prepare(
+ 	struct net_device *slave_dev;
+@@ -661,6 +807,18 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
  		mac_info = (struct airoha_foe_mac_info *)l2;
  		mac_info->pppoe_id = data->pppoe.sid;
  	} else {
@@ -243,7 +243,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  		l2->src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID, smac_id) |
  				 FIELD_PREP(AIROHA_FOE_MAC_PPPOE_ID,
  					    data->pppoe.sid);
-@@ -989,6 +1142,8 @@ static void airoha_ppe_foe_flow_remove_e
+@@ -1095,6 +1253,8 @@ static void airoha_ppe_foe_remove_l2_flow(struct airoha_ppe *ppe,
  static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
  					     struct airoha_flow_table_entry *e)
  {
@@ -252,7 +252,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  	spin_lock_bh(&ppe_lock);
  
  	if (e->type == FLOW_TYPE_L2)
-@@ -997,6 +1152,10 @@ static void airoha_ppe_foe_flow_remove_e
+@@ -1103,6 +1263,10 @@ static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
  		airoha_ppe_foe_remove_flow(ppe, e);
  
  	spin_unlock_bh(&ppe_lock);
@@ -263,7 +263,25 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  }
  
  void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
-@@ -1388,7 +1547,7 @@ static int airoha_ppe_flow_offload_repla
+@@ -1924,6 +2088,7 @@ static int airoha_intra_template(struct airoha_ppe *ppe,
+ 	struct airoha_flow_data data = {};
+ 	unsigned int peer = dir ^ 1;
+ 	bool ipv6 = flow->key.family == AF_INET6;
++	u8 smac_slot = 0;
+ 	int err;
+ 
+ 	ether_addr_copy(data.eth.h_source, flow->meta.mac[dir]);
+@@ -1937,7 +2102,8 @@ static int airoha_intra_template(struct airoha_ppe *ppe,
+ 	err = airoha_ppe_foe_entry_prepare(ppe->eth, entry, skb->dev,
+ 					   ipv6 ? PPE_PKT_TYPE_IPV6_ROUTE_5T :
+ 					   PPE_PKT_TYPE_IPV4_HNAPT, &data,
+-					   flow->key.protocol, 0, &egress);
++					   flow->key.protocol, 0, &egress,
++					   false, &smac_slot);
+ 	if (err)
+ 		return err;
+ 	entry->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
+@@ -2309,7 +2475,7 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
  	struct airoha_flow_data data = {};
  	struct net_device *odev = NULL;
  	struct flow_action_entry *act;
@@ -272,7 +290,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  	struct airoha_foe_entry hwe;
  	int err, i, offload_type;
  	u16 addr_type = 0;
-@@ -1496,7 +1655,8 @@ static int airoha_ppe_flow_offload_repla
+@@ -2416,7 +2582,8 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
  
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield,
@@ -282,7 +300,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  	if (err) {
  		if (err == -EOPNOTSUPP && egress_dev &&
  		    test_bit(AIROHA_DEV_F_PON, &egress_dev->flags))
-@@ -1512,14 +1671,17 @@ static int airoha_ppe_flow_offload_repla
+@@ -2432,14 +2599,17 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
  		struct flow_match_ports ports;
  
@@ -303,7 +321,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  	}
  
  	if (addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS) {
-@@ -1545,8 +1707,10 @@ static int airoha_ppe_flow_offload_repla
+@@ -2465,8 +2635,10 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
  		if (act->id != FLOW_ACTION_MANGLE)
  			continue;
  
@@ -316,7 +334,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  
  		switch (act->mangle.htype) {
  		case FLOW_ACT_MANGLE_HDR_TYPE_TCP:
-@@ -1560,26 +1724,31 @@ static int airoha_ppe_flow_offload_repla
+@@ -2480,26 +2652,31 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
  			/* handled earlier */
  			break;
  		default:
@@ -353,7 +371,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  	memcpy(&e->data, &hwe, sizeof(e->data));
  
  	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
-@@ -1596,7 +1765,10 @@ static int airoha_ppe_flow_offload_repla
+@@ -2516,7 +2693,10 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
  remove_foe_entry:
  	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
  free_entry:
@@ -364,7 +382,7 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  
  	return err;
  }
-@@ -1845,20 +2017,34 @@ void airoha_ppe_init_upd_mem(struct airo
+@@ -3170,20 +3350,34 @@ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr)
  {
  	struct airoha_gdm_port *port = dev->port;
  	struct airoha_eth *eth = dev->eth;
@@ -372,22 +390,15 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +	struct airoha_ppe *ppe = eth->ppe;
 +	u8 slot = port->id;
 +	int err;
-+
-+	if (slot >= AIROHA_PPE_SMAC_DYN_BASE)
-+		return;
  
 -	val = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
 -	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
 -	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
 -		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
 -		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
--
--	val = (addr[0] << 8) | addr[1];
--	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
--	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
--		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
--		     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
--		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++	if (slot >= AIROHA_PPE_SMAC_DYN_BASE)
++		return;
++
 +	if (!ppe) {
 +		err = airoha_ppe_write_upd_mem(eth, slot, addr);
 +		if (err)
@@ -396,7 +407,13 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
 +					     slot, err);
 +		return;
 +	}
-+
+ 
+-	val = (addr[0] << 8) | addr[1];
+-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
+-		     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
+-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
 +	spin_lock_bh(&ppe->smac_lock);
 +	err = airoha_ppe_write_upd_mem(eth, slot, addr);
 +	if (err) {
@@ -412,11 +429,11 @@ Signed-off-by: grislux55 <jebchou.hg@gmail.com>
  }
  
  struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
-@@ -1931,6 +2117,7 @@ int airoha_ppe_init(struct airoha_eth *e
+@@ -3260,6 +3454,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	eth->ppe = ppe;
 +	spin_lock_init(&ppe->smac_lock);
+ 	INIT_LIST_HEAD(&ppe->wed_block_cb_list);
  
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
- 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);

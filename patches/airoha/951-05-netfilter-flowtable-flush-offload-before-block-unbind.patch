@@ -51,7 +51,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  #include <linux/rhashtable.h>
  #include <linux/if_vlan.h>
  #include <linux/netdevice.h>
-@@ -332,6 +333,8 @@
+@@ -332,6 +333,8 @@ int flow_offload_add(struct nf_flowtable *flow_table, struct flow_offload *flow)
  	int err;
  
  	flow->timeout = nf_flowtable_time_stamp + flow_offload_get_timeout(flow);
@@ -60,7 +60,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  
  	err = rhashtable_insert_fast(&flow_table->rhashtable,
  				     &flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].node,
-@@ -352,10 +355,8 @@
+@@ -352,10 +355,8 @@ int flow_offload_add(struct nf_flowtable *flow_table, struct flow_offload *flow)
  
  	nf_ct_refresh(flow->ct, NF_CT_DAY);
  
@@ -72,7 +72,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  
  	return 0;
  }
-@@ -373,7 +374,10 @@
+@@ -373,7 +374,10 @@ void flow_offload_refresh(struct nf_flowtable *flow_table,
  		return;
  
  	if (likely(!nf_flowtable_hw_offload(flow_table)) ||
@@ -84,7 +84,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		return;
  
  	nf_flow_offload_add(flow_table, flow);
-@@ -767,6 +771,26 @@
+@@ -768,6 +772,26 @@ int nf_flow_table_init(struct nf_flowtable *flowtable)
  }
  EXPORT_SYMBOL_GPL(nf_flow_table_init);
  
@@ -111,7 +111,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  static void nf_flow_table_do_cleanup(struct nf_flowtable *flow_table,
  				     struct flow_offload *flow, void *data)
  {
-@@ -778,8 +802,10 @@
+@@ -779,8 +803,10 @@ static void nf_flow_table_do_cleanup(struct nf_flowtable *flow_table,
  	}
  
  	if (net_eq(nf_ct_net(flow->ct), dev_net(dev)) &&
@@ -124,7 +124,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		flow_offload_teardown(flow);
  }
  
-@@ -787,8 +813,11 @@
+@@ -788,8 +814,11 @@ void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
  			      struct net_device *dev)
  {
  	nf_flow_table_iterate(flowtable, nf_flow_table_do_cleanup, dev);
@@ -146,7 +146,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  #include <linux/rhashtable.h>
  #include <linux/netdevice.h>
  #include <linux/tc_act/tc_csum.h>
-@@ -1004,10 +1005,21 @@
+@@ -999,11 +1000,22 @@ static int flow_offload_rule_add(struct flow_offload_work *offload,
  	return 0;
  }
  
@@ -162,13 +162,14 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  {
  	struct nf_flow_rule *flow_rule[FLOW_OFFLOAD_DIR_MAX];
  	int err;
-+
+ 
 +	if (nf_flow_offload_is_dying(offload->flow))
 +		return;
- 
++
  	err = nf_flow_offload_alloc(offload, flow_rule);
  	if (err < 0)
-@@ -1142,10 +1154,20 @@
+ 		return;
+@@ -1137,10 +1149,20 @@ void nf_flow_offload_add(struct nf_flowtable *flowtable,
  {
  	struct flow_offload_work *offload;
  
@@ -189,7 +190,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  	flow_offload_queue_work(offload);
  }
  
-@@ -1182,6 +1204,7 @@
+@@ -1177,6 +1199,7 @@ void nf_flow_offload_stats(struct nf_flowtable *flowtable,
  void nf_flow_table_offload_flush_cleanup(struct nf_flowtable *flowtable)
  {
  	if (nf_flowtable_hw_offload(flowtable)) {
@@ -197,7 +198,7 @@ Signed-off-by: Sourgrapes42 <40431466+Sourgrapes42@users.noreply.github.com>
  		flush_workqueue(nf_flow_offload_del_wq);
  		nf_flow_table_gc_run(flowtable);
  	}
-@@ -1295,6 +1318,15 @@
+@@ -1290,6 +1313,15 @@ int nf_flow_table_offload_setup(struct nf_flowtable *flowtable,
  	if (!nf_flowtable_hw_offload(flowtable))
  		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
  

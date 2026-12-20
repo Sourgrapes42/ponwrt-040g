@@ -9,14 +9,14 @@ on:
         default: "https://github.com/Sourgrapes42/ponwrt.git"
         type: string
       ponwrt_ref:
-        description: "Sourgrapes42/ponwrt branch or commit (default: 040g, based on upstream f6977f2)"
+        description: "Sourgrapes42/ponwrt branch or commit (default: master at 22ef18f937, Linux 6.18.67)"
         required: true
-        default: "040g"
+        default: "22ef18f93797d21144bf9d47aac69e314372ee30"
         type: string
       pon_drivers_ref:
-        description: "Sourgrapes42/openwrt-pon-drivers branch or commit"
+        description: "Sourgrapes42/openwrt-pon-drivers branch or commit (default: 040g-mbi-fix-v3, migrated to upstream main)"
         required: true
-        default: "040g-mbi-fix"
+        default: "040g-mbi-fix-v3"
         type: string
       patches_only:
         description: "Only run fast kernel patch/prepare check (skip full build)"
@@ -272,7 +272,10 @@ jobs:
           test -f target/linux/airoha/patches-6.18/951-04-netfilter-flowtable-bridge-encap-push-and-pppoe-vlan.patch
           test -f target/linux/airoha/patches-6.18/951-05-netfilter-flowtable-flush-offload-before-block-unbind.patch
           test -f target/linux/airoha/patches-6.18/984-net-airoha-prevent-qdma-rx-ring-overconsumption-and-stall.patch
-          test -f target/linux/airoha/patches-6.18/997-05-net-airoha-offload-bridge-flowtable-to-native-l2b.patch
+          test -f target/linux/airoha/patches-6.18/999-05-net-airoha-program-all-ppe-mtu.patch
+          test -f target/linux/airoha/patches-6.18/999-06-net-airoha-dynamic-ppe-updmem-smac-table.patch
+          test -f target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-tolerate-unsupported-flow-stats.patch
+          test -f target/linux/airoha/patches-6.18/999-08-net-airoha-offload-bridge-flowtable-to-native-l2b.patch
           ls -la target/linux/airoha/patches-6.18/951-*.patch target/linux/airoha/patches-6.18/98[0-9]-*.patch
 
       - name: Fast gate — verify kernel patches apply cleanly
@@ -312,7 +315,7 @@ jobs:
           echo "=== RX_DSCP_NUM (expect 1/6 -> 256) ==="
           grep -n -A6 'define RX_DSCP_NUM' "$ETH/airoha_eth.h"
 
-          echo "=== Bridge PPPoE/VLAN offload (951-03/951-04/951-05/997-05) ==="
+          echo "=== Bridge PPPoE/VLAN offload (951-03/951-04/951-05/999-08) ==="
           grep -n 'nft_flow_offload_bridge_thoff' "$NF/nft_flow_offload.c"
           grep -n 'nft_bridge_real_dev' "$NF/nf_flow_table_path.c"
           grep -n 'skb_vlan_tag_get_id' "$NF/nf_flow_table_path.c"
@@ -324,6 +327,7 @@ jobs:
           grep -n -A8 'if (cmd == FLOW_BLOCK_UNBIND)' "$NF/nf_flow_table_offload.c" | grep -F 'nf_flow_table_gc_cleanup(flowtable, dev);'
           grep -n 'FLOW_TYPE_L2_PROXY' "$ETH/airoha_eth.h"
           grep -n 'ingress_ifindex' "$ETH/airoha_eth.h"
+          grep -n 'smac_table' "$ETH/airoha_eth.h"
           grep -n 'airoha_ppe_foe_l2_proxy_commit_entry' "$ETH/airoha_ppe.c"
           grep -n 'airoha_ppe_l2_proxy_peer_uses_dev' "$ETH/airoha_ppe.c"
           grep -n 'airoha_ppe_dump_l2_flows' "$ETH/airoha_ppe.c"
